@@ -4,7 +4,8 @@
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
-    "capgate-mcp": "./dist/index.js"
+    "capgate-mcp": "./dist/index.js",
+    "capgate": "./dist/cli.js"
   },
   "main": "./dist/policy.js",
   "types": "./dist/policy.d.ts",
