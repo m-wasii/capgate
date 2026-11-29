@@ -12,6 +12,10 @@ Hosted control plane lives in the private sibling repo `capgate-cloud`.
 
 ## Install
 
+> **Not published to npm.** This project is installed by cloning. `npm i capgate` installs an
+> unrelated project — the npm name is taken. Until a package is published, use the steps below.
+> See [ADR-0001](docs/adr-0001-package-name.md).
+
 ```bash
 npm install
 npm run self-check
