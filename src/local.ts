@@ -69,6 +69,8 @@ export interface MeterLockOptions {
   staleMs?: number;
   /** Initial retry backoff in ms; doubles up to 100ms. Default 5ms. */
   retryMs?: number;
+  /** Test seam: opens the lock file exclusively. Default `openSync(path, "wx")`. */
+  open?: (path: string) => number;
 }
 
 function errorCode(e: unknown): string | undefined {
@@ -226,10 +228,11 @@ function acquireLock(meterPath: string, options: MeterLockOptions): string {
   const retryMs = Math.max(1, options.retryMs ?? 5);
   const deadline = Date.now() + timeoutMs;
   let delay = retryMs;
+  const openFile = options.open ?? ((path: string): number => openSync(path, "wx"));
 
   for (;;) {
     try {
-      const fd = openSync(lockPath, "wx");
+      const fd = openFile(lockPath);
       try {
         writeSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
         fsyncSync(fd);
@@ -238,7 +241,11 @@ function acquireLock(meterPath: string, options: MeterLockOptions): string {
       }
       return lockPath;
     } catch (e) {
-      if (errorCode(e) !== "EEXIST") throw e;
+      const code = errorCode(e);
+      // Windows returns transient EPERM/EACCES/EBUSY from `open(..., "wx")` while an antivirus
+      // scanner or indexer holds the handle. They mean "busy", exactly like EEXIST, so the same
+      // deadline, stale takeover and backoff apply instead of leaking a raw filesystem error.
+      if (code !== "EEXIST" && code !== "EPERM" && code !== "EACCES" && code !== "EBUSY") throw e;
 
       const holder = readHolder(lockPath);
       if (holder && holder.ageMs > staleMs) {
