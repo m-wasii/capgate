@@ -14,6 +14,14 @@ const here = dirname(fileURLToPath(import.meta.url));
 const policyPath = process.env.CAPGATE_POLICY ?? join(here, "..", "policy.example.yaml");
 const meterPath = process.env.CAPGATE_METER ?? join(here, "..", ".capgate", "meter.json");
 
+// Transparent proxy mode: `--wrap <command>` hands stdio to the upstream server behind the gate.
+const wrapIndex = process.argv.indexOf("--wrap");
+if (wrapIndex !== -1) {
+  const { runWrapFromArgv } = await import("./wrap.js");
+  await runWrapFromArgv(process.argv.slice(wrapIndex + 1));
+  process.exit(0);
+}
+
 const server = new McpServer({ name: "capgate", version: "0.1.0" });
 
 server.tool("capgate_status", "Show Capgate kill switch, daily cap, and spend so far.", {}, async () => {
