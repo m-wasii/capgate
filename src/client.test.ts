@@ -42,8 +42,11 @@ async function startMock(handler: Handler): Promise<Mock> {
   const hits: string[] = [];
   const server = createServer(async (req, res) => {
     try {
-      const body = await readJsonBody(req);
+      // CAP-121: record the hit before awaiting the body. A client that aborts mid-request
+      // has still *made* the attempt, and counting it after the body read let an abort land
+      // in between, so `hits` under-reported attempts in the hung-control-plane test.
       hits.push(`${req.method} ${req.url}`);
+      const body = await readJsonBody(req);
       await handler(req, res, body);
     } catch {
       if (!res.headersSent) res.writeHead(500);
@@ -113,7 +116,11 @@ test("hung control plane aborts with a typed timeout error", async () => {
     // Never respond: simulates a paused / stalled deployment.
   });
   try {
-    await withEnv({ CAPGATE_HTTP_TIMEOUT_MS: "100", CAPGATE_HTTP_RETRY_BASE_MS: "1" }, async () => {
+    // CAP-121: 400ms per attempt, not 100ms. A 100ms AbortSignal can fire before the
+    // loopback connection is accepted, so the server never sees that attempt and the
+    // exact MAX_ATTEMPTS count below became a race. 400ms is far longer than a local
+    // accept needs, and 3 x 400ms still fails well inside the bound.
+    await withEnv({ CAPGATE_HTTP_TIMEOUT_MS: "400", CAPGATE_HTTP_RETRY_BASE_MS: "1" }, async () => {
       const started = Date.now();
       await assert.rejects(
         () => cloudStatus(mock.baseUrl, "test-key"),
@@ -121,13 +128,13 @@ test("hung control plane aborts with a typed timeout error", async () => {
           const err = expectCapgate(e);
           assert.equal(err.kind, "timeout");
           assert.equal(err.code, "control_plane_unreachable");
-          assert.match(err.message, /status timeout after 100ms/);
+          assert.match(err.message, /status timeout after 400ms/);
           return true;
         },
       );
       const elapsed = Date.now() - started;
-      assert.ok(elapsed < 2_000, `must fail fast, took ${elapsed}ms`);
-      assert.equal(mock.hits.length, MAX_ATTEMPTS);
+      assert.ok(elapsed < 3_000, `must fail fast, took ${elapsed}ms`);
+      assert.equal(mock.hits.length, MAX_ATTEMPTS, "each attempt reached the server, then timed out");
     });
   } finally {
     await mock.close();
