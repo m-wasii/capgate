@@ -104,6 +104,10 @@ Demos (`capgate_demo_*`) ship with `npm start` for teaching only. **`capgate_dog
 
 Copy-paste pattern: **[examples/gated-tool-stub.ts](examples/gated-tool-stub.ts)** (`shell_exec` is registered in [policy.example.yaml](policy.example.yaml)).
 
+## Token usage reporting
+
+Token spend is real spend. A metered tool returns `{ text, usage }` — or a wrapped server forwards `_meta["dev.capgate/usage"]` — and Capgate prices those tokens **server-side** against `pricing.models` in the policy, adding `tokenCostUsd` on top of the args-derived action cost. The wire never carries a price, and tokens a tool does not report are invisible to Capgate. Convention, rate-card authoring, and the degradation rules: **[docs/usage-reporting.md](docs/usage-reporting.md)**.
+
 ## Cloud execution order
 
 On the hosted path, [`gatedRun`](./src/gate.ts) calls **`POST /api/v1/authorize`** (kill switch + cap + charge), runs your tool, then **`settle`** on success or **`release`** to refund the meter when the tool throws. [`cloudDecide`](./src/client.ts) is still available when a caller only needs a decision preview.

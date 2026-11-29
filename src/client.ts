@@ -1,4 +1,4 @@
-import type { Decision, Meter, Policy } from "./policy.js";
+import type { Decision, Meter, Policy, Usage } from "./policy.js";
 import {
   CapgateError,
   isCapgateError,
@@ -201,11 +201,17 @@ export async function cloudSettle(
   baseUrl: string,
   apiKey: string,
   authorizationId: string,
+  usage?: Usage,
+  usageMissing?: boolean,
 ): Promise<CloudStatus> {
+  // Tokens are known only after the run, so the token true-up rides settle, not authorize.
+  const body: Record<string, unknown> = { authorizationId };
+  if (usage !== undefined) body.usage = usage;
+  if (usageMissing === true) body.usageMissing = true;
   // Never retried: a replayed settle returns `already_consumed`.
   return request<CloudStatus>("settle", `${baseUrl}/api/v1/settle`, apiKey, {
     method: "POST",
-    body: { authorizationId },
+    body,
   });
 }
 

@@ -1,5 +1,19 @@
 dailySpendCapUsd: 5
 killed: false
+
+# Token usage reporting (CAP-107). The wire carries tokens, never a price; the control plane
+# prices them with the rate card below. See docs/usage-reporting.md.
+#
+# Uncomment to price token-metered tools. Every token-metered tool needs an entry for each
+# model it may report, otherwise that row is audited as `usage_unknown_model` and stays unpriced.
+# pricing:
+#   maxTokenCostUsdPerCall: 0.5   # per-call clamp; a larger claim is audited as `usage_clamped`
+#   models:
+#     claude-sonnet-4-5:
+#       inputPerMTokUsd: 3
+#       outputPerMTokUsd: 15
+#       cachedInputPerMTokUsd: 0.3
+
 tools:
   capgate_demo_search:
     risk: low
@@ -22,3 +36,10 @@ tools:
   capgate_dogfood_ping:
     risk: low
     costUsd: 0.005
+  # Token-metered example: the handler returns `{ text, usage }` and the control plane adds
+  # the token cost on top of this action cost. A metered tool that reports nothing is
+  # audited as `usage_missing`; the action charge still applies.
+  capgate_demo_summarize:
+    risk: low
+    costUsd: 0.01
+    tokenMetered: true
