@@ -60,6 +60,9 @@ npm start
 | `CAPGATE_API_KEY` | `Authorization: Bearer` secret (`cg_…` from the dashboard). **One deployment, one shared meter and policy** — see trust notes below. |
 | `CAPGATE_POLICY` | Local YAML path when **`CAPGATE_API_URL` is unset** (Path B in [mvp-quickstart](docs/mvp-quickstart.md)). |
 | `CAPGATE_LOCAL_APPROVE` | **`1` only for local dev:** auto-runs `needs_approval` tools against YAML policy with **no** operator approval. Emits a **stderr** warning on MCP start. **Never set** on hosted/production MCP (use dashboard approvals instead). Ignored when `CAPGATE_API_URL` is set. |
+| `CAPGATE_APPROVAL_GRACE_MS` | How long a cloud `needs_approval` call keeps polling before it returns `{status:"pending_approval", approvalId, expiresAt, url}`. Default `0` (return immediately). Clamped to `0..30000`. |
+| `CAPGATE_BLOCK_ON_APPROVAL` | **`1` is discouraged.** Keeps the legacy blocking poll (up to `CAPGATE_APPROVAL_TIMEOUT_MS`, default 120s) instead of returning an approval id. |
+| `CAPGATE_DASHBOARD_URL` | Origin for the pending approval link (`/?approval=<id>`). Defaults to `CAPGATE_API_URL`. Opening that link is the dashboard's job. |
 
 #### Who can use a `cg_…` key? (hosted path)
 

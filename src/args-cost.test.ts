@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { test } from "node:test";
-import { gatedRun } from "./gate.js";
+import { ApprovalPendingError, approvalStatus, gatedRun } from "./gate.js";
 import { computeCost, decide, hashArgs, type Policy, type ToolPolicy } from "./policy.js";
 
 const NOW = new Date("2099-01-01T12:00:00Z");
@@ -240,7 +240,14 @@ test("the gate sends args on decide and authorize", async () => {
 
 test("an approved call redeems with the same args it was approved for", async () => {
   const args = { orderId: "o-1", amountUsd: 50_000 };
-  const { bodies } = await withCloud(() => gatedRun("capgate_demo_refund", args, () => "refunded"));
+  const { bodies } = await withCloud(async () => {
+    await assert.rejects(
+      () => gatedRun("capgate_demo_refund", args, () => "refunded"),
+      (err) => err instanceof ApprovalPendingError && err.approvalId === "appr-1",
+    );
+    const done = await approvalStatus("appr-1");
+    assert.equal(done.content[0]?.text, "refunded");
+  });
 
   const approvedFor = bodies.approvals[0]?.args;
   const redeemedWith = bodies.authorize[0]?.args;

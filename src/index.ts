@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { cloudStatus } from "./client.js";
-import { registerGatedTool } from "./gate.js";
+import { registerApprovalStatusTool, registerGatedTool } from "./gate.js";
 import { loadMeter, loadPolicy } from "./local.js";
 
 const apiUrl = process.env.CAPGATE_API_URL?.replace(/\/$/, "");
@@ -23,6 +23,8 @@ if (wrapIndex !== -1) {
 }
 
 const server = new McpServer({ name: "capgate", version: "0.1.0" });
+
+registerApprovalStatusTool(server);
 
 server.tool("capgate_status", "Show Capgate kill switch, daily cap, and spend so far.", {}, async () => {
   if (apiUrl) {
