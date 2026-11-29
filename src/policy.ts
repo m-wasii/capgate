@@ -30,12 +30,194 @@ export interface ToolPolicy {
   /** Authoritative when `cost` is absent; must equal the minimum charge when it is present. */
   costUsd: number;
   cost?: CostSpec;
+  /** The tool promises token usage; a silent run is audited as `usage_missing`. */
+  tokenMetered?: boolean;
 }
 
 export interface Policy {
   dailySpendCapUsd: number;
   killed: boolean;
   tools: Record<string, ToolPolicy>;
+  /** Token rate card. Absent means no token can be priced; the action cost is unchanged. */
+  pricing?: PricingPolicy;
+}
+
+export type UsageSource = "tool" | "proxy" | "client";
+
+export interface Usage {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens?: number;
+  provider?: string;
+  source?: UsageSource;
+}
+
+export interface ModelPricing {
+  inputPerMTokUsd: number | string;
+  outputPerMTokUsd: number | string;
+  cachedInputPerMTokUsd?: number | string;
+}
+
+export interface PricingPolicy {
+  models: Record<string, ModelPricing>;
+  maxTokenCostUsdPerCall?: number | string;
+}
+
+export type UsagePricing =
+  | { kind: "priced"; tokenCostUsd: number }
+  | { kind: "clamped"; tokenCostUsd: number; uncappedCostUsd: number }
+  | { kind: "missing" }
+  | { kind: "unknown_model"; model: string }
+  | { kind: "rejected"; reason: string };
+
+/** A claim above this many tokens in one field is not credible and is rejected, not priced. */
+export const MAX_TOKENS_PER_CALL = 10_000_000;
+/** Frozen wire key for result `_meta`; see docs/usage-reporting.md. */
+export const USAGE_META_KEY = "dev.capgate/usage";
+
+const MAX_MODEL_NAME = 128;
+const USAGE_SOURCES = new Set<string>(["tool", "proxy", "client"]);
+const FORBIDDEN_MODEL_NAMES = new Set(["__proto__", "constructor", "prototype"]);
+const MODEL_CARD_KEYS = new Set(["inputPerMTokUsd", "outputPerMTokUsd", "cachedInputPerMTokUsd"]);
+
+/**
+ * Validate a token rate card at policy load. Strict on purpose: a typo'd key or a missing
+ * output rate would otherwise under-bill every call that uses the card.
+ */
+export function validatePricingPolicy(pricing: PricingPolicy): void {
+  if (pricing === null || typeof pricing !== "object" || Array.isArray(pricing)) {
+    throw new InvalidCostError("pricing must be an object");
+  }
+  for (const key of Object.keys(pricing)) {
+    if (key !== "models" && key !== "maxTokenCostUsdPerCall") {
+      throw new InvalidCostError(`pricing has an unknown key ${JSON.stringify(key)}`);
+    }
+  }
+  const { models } = pricing;
+  if (models === null || typeof models !== "object" || Array.isArray(models)) {
+    throw new InvalidCostError("pricing.models must be an object keyed by model name");
+  }
+  if (pricing.maxTokenCostUsdPerCall !== undefined) {
+    microsFromDecimal(pricing.maxTokenCostUsdPerCall, "pricing.maxTokenCostUsdPerCall");
+  }
+  for (const [model, card] of Object.entries(models)) {
+    if (typeof model !== "string" || model.length === 0 || model.length > MAX_MODEL_NAME) {
+      throw new InvalidCostError(`pricing.models has an invalid model name ${JSON.stringify(model)}`);
+    }
+    if (FORBIDDEN_MODEL_NAMES.has(model)) {
+      throw new InvalidCostError(`pricing.models model name ${JSON.stringify(model)} is reserved`);
+    }
+    if (card === null || typeof card !== "object" || Array.isArray(card)) {
+      throw new InvalidCostError(`pricing.models[${JSON.stringify(model)}] must be an object`);
+    }
+    for (const key of Object.keys(card)) {
+      if (!MODEL_CARD_KEYS.has(key)) {
+        throw new InvalidCostError(
+          `pricing.models[${JSON.stringify(model)}] has an unknown key ${JSON.stringify(key)}`,
+        );
+      }
+    }
+    const label = `pricing.models[${JSON.stringify(model)}]`;
+    microsFromDecimal(card.inputPerMTokUsd, `${label}.inputPerMTokUsd`);
+    microsFromDecimal(card.outputPerMTokUsd, `${label}.outputPerMTokUsd`);
+    if (card.cachedInputPerMTokUsd !== undefined) {
+      microsFromDecimal(card.cachedInputPerMTokUsd, `${label}.cachedInputPerMTokUsd`);
+    }
+  }
+}
+
+function tokenRejection(value: unknown, label: string): string | undefined {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > MAX_TOKENS_PER_CALL) {
+    return `${label} must be an integer in 0..${MAX_TOKENS_PER_CALL}`;
+  }
+  return undefined;
+}
+
+/**
+ * Price a usage claim from the wire against a rate card, in integer micro-USD with half-up
+ * rounding. Pure and total: malformed usage metadata yields a `rejected` outcome, never a throw.
+ * Only a malformed rate card (operator error, caught at load) throws `InvalidCostError`.
+ *
+ * `inputTokens` is the total input; `cachedInputTokens` is the subset served from cache.
+ */
+export function priceUsage(
+  usage: Usage | null | undefined,
+  pricing: PricingPolicy | undefined,
+): UsagePricing {
+  if (usage === null || usage === undefined) return { kind: "missing" };
+  if (typeof usage !== "object" || Array.isArray(usage)) {
+    return { kind: "rejected", reason: "usage must be an object" };
+  }
+
+  const claim = usage as Partial<Usage>;
+  const { model } = claim;
+  if (
+    typeof model !== "string" ||
+    model.length === 0 ||
+    model.length > MAX_MODEL_NAME ||
+    FORBIDDEN_MODEL_NAMES.has(model)
+  ) {
+    return { kind: "rejected", reason: `model must be a non-empty name of at most ${MAX_MODEL_NAME} characters` };
+  }
+
+  const badInput = tokenRejection(claim.inputTokens, "inputTokens");
+  if (badInput) return { kind: "rejected", reason: badInput };
+  const badOutput = tokenRejection(claim.outputTokens, "outputTokens");
+  if (badOutput) return { kind: "rejected", reason: badOutput };
+
+  const inputTokens = claim.inputTokens as number;
+  let cachedInputTokens = 0;
+  if (claim.cachedInputTokens !== undefined) {
+    const badCached = tokenRejection(claim.cachedInputTokens, "cachedInputTokens");
+    if (badCached) return { kind: "rejected", reason: badCached };
+    cachedInputTokens = claim.cachedInputTokens as number;
+    if (cachedInputTokens > inputTokens) {
+      return { kind: "rejected", reason: "cachedInputTokens cannot exceed inputTokens" };
+    }
+  }
+  if (claim.provider !== undefined && typeof claim.provider !== "string") {
+    return { kind: "rejected", reason: "provider must be a string" };
+  }
+  if (claim.source !== undefined && !USAGE_SOURCES.has(String(claim.source))) {
+    return { kind: "rejected", reason: "source must be tool, proxy, or client" };
+  }
+
+  // No rate card at all is not "free": the model is simply unpriced.
+  if (pricing === undefined) return { kind: "unknown_model", model };
+  validatePricingPolicy(pricing);
+  if (!Object.hasOwn(pricing.models, model)) return { kind: "unknown_model", model };
+
+  const card = pricing.models[model];
+  const label = `pricing.models[${JSON.stringify(model)}]`;
+  const inputMicros = microsFromDecimal(card.inputPerMTokUsd, `${label}.inputPerMTokUsd`);
+  const outputMicros = microsFromDecimal(card.outputPerMTokUsd, `${label}.outputPerMTokUsd`);
+  // No cached rate configured means cached tokens bill at the full input rate, never cheaper.
+  const cachedMicros =
+    card.cachedInputPerMTokUsd === undefined
+      ? inputMicros
+      : microsFromDecimal(card.cachedInputPerMTokUsd, `${label}.cachedInputPerMTokUsd`);
+
+  // Rates are micro-USD per million tokens, so the sum divides by 1e6 and rounds half-up.
+  const totalMicros =
+    BigInt(inputTokens - cachedInputTokens) * inputMicros +
+    BigInt(cachedInputTokens) * cachedMicros +
+    BigInt(claim.outputTokens as number) * outputMicros;
+  const tokenMicros = (totalMicros + 500_000n) / 1_000_000n;
+
+  const maxMicros =
+    pricing.maxTokenCostUsdPerCall === undefined
+      ? undefined
+      : microsFromDecimal(pricing.maxTokenCostUsdPerCall, "pricing.maxTokenCostUsdPerCall");
+
+  if (maxMicros !== undefined && tokenMicros > maxMicros) {
+    return {
+      kind: "clamped",
+      tokenCostUsd: Number(maxMicros) / MICROS_PER_USD,
+      uncappedCostUsd: Number(tokenMicros) / MICROS_PER_USD,
+    };
+  }
+  return { kind: "priced", tokenCostUsd: Number(tokenMicros) / MICROS_PER_USD };
 }
 
 export interface Meter {
@@ -142,6 +324,9 @@ export function validateCostSpec(spec: CostSpec): void {
 /** Validate one tool entry at policy load: spec shape and the `costUsd === minimum` invariant. */
 export function validateToolPolicy(name: string, tool: ToolPolicy): void {
   if (tool === null || typeof tool !== "object") throw new Error(`tool ${name} must be an object`);
+  if (tool.tokenMetered !== undefined && typeof tool.tokenMetered !== "boolean") {
+    throw new Error(`tool ${name} tokenMetered must be a boolean`);
+  }
   if (tool.cost === undefined) {
     microsFromDecimal(tool.costUsd, `tool ${name} costUsd`);
     return;

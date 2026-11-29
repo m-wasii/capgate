@@ -12,6 +12,7 @@ import {
   sleep,
 } from "./client.js";
 import { loadPolicy, localCharge, localCommit, localRefund } from "./local.js";
+import { USAGE_META_KEY, type Usage } from "./policy.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -34,6 +35,41 @@ function gatePaths() {
   };
 }
 
+interface Settlement {
+  usage?: Usage;
+  usageMissing: boolean;
+}
+
+function isGatedToolResult(value: unknown): value is GatedToolResult {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { text?: unknown }).text === "string"
+  );
+}
+
+/** Tag an untagged claim with where it came from. A tool-set source (e.g. `proxy`) wins. */
+function stampUsageSource(value: unknown): Usage {
+  const usage = value as Usage;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return usage;
+  return usage.source === undefined ? { ...usage, source: "tool" } : usage;
+}
+
+/**
+ * What the settle carries. The object result form is itself an opt-in to metering, so a silent
+ * object result is `usageMissing`; a bare string counts only when the tool declares metering.
+ */
+function settlementFor(result: unknown, options: GateOptions): Settlement {
+  if (isGatedToolResult(result)) {
+    const usage = result.usage as unknown;
+    if (usage !== undefined && usage !== null) {
+      return { usage: stampUsageSource(usage), usageMissing: false };
+    }
+    return { usageMissing: true };
+  }
+  return { usageMissing: options.tokenMetered === true };
+}
+
 async function runAfterAuthorize<T>(
   apiUrl: string,
   apiKey: string,
@@ -41,6 +77,7 @@ async function runAfterAuthorize<T>(
   args: Record<string, unknown>,
   approvalId: string | undefined,
   run: () => T | Promise<T>,
+  options: GateOptions = {},
 ): Promise<T> {
   const auth = await cloudAuthorize(apiUrl, apiKey, toolName, args, approvalId);
   let out: T;
@@ -56,8 +93,21 @@ async function runAfterAuthorize<T>(
   }
   // Settle only after the handler resolved. Kept outside the handler's catch so a
   // settle failure propagates with the spend still charged — the tool already ran.
-  await cloudSettle(apiUrl, apiKey, auth.authorizationId);
+  // Tokens are a settle-time true-up on top of the authorized action cost.
+  const settlement = settlementFor(out, options);
+  await cloudSettle(apiUrl, apiKey, auth.authorizationId, settlement.usage, settlement.usageMissing);
   return out;
+}
+
+/** A gated tool's result. Returning the object form opts into the token-usage contract. */
+export interface GatedToolResult {
+  text: string;
+  usage?: Usage;
+}
+
+export interface GateOptions {
+  /** Mirrors `tools[name].tokenMetered`: a silent run is reported as `usageMissing`. */
+  tokenMetered?: boolean;
 }
 
 /** Decide + authorize, run, then settle (or release on throw). Unregistered names fail with unknown_tool. */
@@ -65,13 +115,14 @@ export async function gatedRun<T>(
   toolName: string,
   args: Record<string, unknown>,
   run: () => T | Promise<T>,
+  options: GateOptions = {},
 ): Promise<T> {
   const { apiUrl, apiKey, policyPath, meterPath, approvalTimeoutMs } = gatePaths();
 
   if (apiUrl) {
     const decision = await cloudDecide(apiUrl, apiKey, toolName, args);
     if (decision.allow) {
-      return runAfterAuthorize(apiUrl, apiKey, toolName, args, undefined, run);
+      return runAfterAuthorize(apiUrl, apiKey, toolName, args, undefined, run, options);
     }
     if (decision.reason === "needs_approval") {
       const approval = await cloudCreateApproval(apiUrl, apiKey, toolName, args);
@@ -79,7 +130,7 @@ export async function gatedRun<T>(
       while (Date.now() < deadline) {
         const cur = await cloudGetApproval(apiUrl, apiKey, approval.id);
         if (cur.status === "approved") {
-          return runAfterAuthorize(apiUrl, apiKey, toolName, args, approval.id, run);
+          return runAfterAuthorize(apiUrl, apiKey, toolName, args, approval.id, run, options);
         }
         if (cur.status === "denied") throw new Error(`capgate denied approval ${approval.id}`);
         await sleep(1500);
@@ -122,14 +173,27 @@ export function registerGatedTool(
   name: string,
   description: string,
   schema: z.ZodRawShape,
-  run: (args: Record<string, unknown>) => string | Promise<string>,
+  run: (args: Record<string, unknown>) => string | GatedToolResult | Promise<string | GatedToolResult>,
+  options: GateOptions = {},
 ) {
   return server.tool(name, description, schema, async (args) => {
     try {
-      const text = await gatedRun(name, args as Record<string, unknown>, () =>
-        run(args as Record<string, unknown>),
+      const out = await gatedRun(
+        name,
+        args as Record<string, unknown>,
+        () => run(args as Record<string, unknown>),
+        options,
       );
-      return { content: [{ type: "text", text }] };
+      // The plain-string envelope stays byte-identical; a metered result carries the same
+      // frozen `_meta` key a wrapped server would, so downstream clients can read it.
+      if (typeof out === "string") return { content: [{ type: "text", text: out }] };
+      const usage = out.usage as unknown;
+      return {
+        content: [{ type: "text", text: out.text }],
+        ...(usage === undefined || usage === null
+          ? {}
+          : { _meta: { [USAGE_META_KEY]: stampUsageSource(usage) } }),
+      };
     } catch (e) {
       return {
         content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }],
