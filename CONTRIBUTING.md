@@ -9,7 +9,7 @@ By participating you agree to the [Code of Conduct](CODE_OF_CONDUCT.md). For sec
 
 ## Setup
 
-Requires **Node.js 22 or newer** (CI runs Node 22) and npm.
+Requires **Node 20 or newer** (CI pins 22 from `.nvmrc`) and npm.
 
 ### Windows (PowerShell)
 
@@ -41,6 +41,7 @@ npm run self-check
 | `npm run build`     | `tsc -p tsconfig.json` → `dist/`. Tests run against `dist/`, not `src/`.                       | exit 0, no emit errors                    |
 | `npm test`          | Builds, then `node --test "dist/*.test.js"`.                                                   | `tests 48`, `pass 48`, `fail 0`           |
 | `npm run self-check`| Builds, then runs `scripts/self-check.mjs` against `policy.example.yaml` (policy + gating smoke test). | `capgate self-check ok`              |
+| `npm run verify`    | What CI runs on both `ubuntu-latest` and `windows-latest`: `npm test` (build + tests) then `scripts/self-check.mjs`. | all tests pass, then `capgate self-check ok` |
 
 The test tally grows over time; the pass count must equal the test count and `fail` must be `0`.
 
@@ -61,8 +62,9 @@ The test tally grows over time; the pass count must equal the test count and `fa
 - Link the issue in the PR body.
 - Keep the diff scoped to one issue. Do not reformat unrelated files, and do not mix an OSS change
   with a control-plane change.
-- CI must be green (`npm ci`, `npm audit --omit=dev --audit-level=high`, `npm test`,
-  `npm run self-check`).
+- CI must be green on `ubuntu-latest` and `windows-latest`: `npm ci`,
+  `npm audit --omit=dev --audit-level=high`, then `npm run verify`. A `verify` job aggregates the
+  matrix legs so the required `verify` check still posts.
 
 ## Test-first
 

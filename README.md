@@ -22,6 +22,8 @@ npm run self-check
 npm start
 ```
 
+Before opening a PR, run `npm run verify` — the same command CI runs on Ubuntu and Windows.
+
 ## Modes
 
 **Local** (YAML policy, no cloud):

@@ -15,17 +15,38 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    runs-on: ubuntu-latest
+  # Matrix legs are reported as `verify (<os>)`. They are not the required check.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version-file: .nvmrc
           cache: npm
 
       - run: npm ci
+        shell: bash
+
       - run: npm audit --omit=dev --audit-level=high
-      - run: npm test
-      - run: npm run self-check
+        shell: bash
+
+      - run: npm run verify
+        shell: bash
+
+  # Ruleset 28263019 requires the status context `verify` exactly, and the bypass list is empty.
+  # Keep this job id bare and matrix-free so that check always posts, including when a leg fails.
+  verify:
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULT: ${{ needs.test.result }}
+        run: test "$RESULT" = success
+        shell: bash

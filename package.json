@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "license": "Apache-2.0",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "bin": {
     "capgate-mcp": "./dist/index.js",
     "capgate": "./dist/cli.js"
@@ -21,6 +24,7 @@
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test \"dist/*.test.js\"",
     "self-check": "npm run build && node scripts/self-check.mjs",
+    "verify": "npm test && node scripts/self-check.mjs",
     "start": "npm run build && node dist/index.js"
   },
   "dependencies": {
