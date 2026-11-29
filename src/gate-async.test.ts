@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { MAX_ATTEMPTS } from "./client.js";
 import { gatedRun, registerGatedTool } from "./gate.js";
 import { loadMeter, localRefund, saveMeter } from "./local.js";
 import { utcDay, type Policy } from "./policy.js";
@@ -173,7 +174,12 @@ test("settle failure after a successful handler keeps the charge and never relea
     );
 
     assert.equal(handlerRan, true);
-    assert.equal(cloud.settleCalls, 1);
+    // A keyed settle retries a 5xx; the charge still stands and a completed tool is never refunded.
+    assert.equal(
+      cloud.settleCalls,
+      MAX_ATTEMPTS,
+      "a keyed settle retries transport/5xx failures before surfacing the error",
+    );
     assert.equal(cloud.releaseCalls, 0, "a failed settle must not refund a tool that already ran");
     assert.equal(cloud.spentUsd, COST_USD, "the spend must remain charged");
   });

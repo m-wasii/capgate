@@ -10,7 +10,8 @@ export type CapgateErrorCode =
   | "control_plane_unreachable"
   | "rate_limited"
   | "unauthorized"
-  | "invalid_request";
+  | "invalid_request"
+  | "idempotency_conflict";
 
 export interface CapgateErrorOptions {
   kind: CapgateErrorKind;
@@ -96,6 +97,18 @@ export function mapHttpError(
       status,
       retryable: true,
       message: `${operation} ${status}`,
+    });
+  }
+
+  if (status === 409) {
+    // The control plane refuses to replay a key against different work. Retrying the same
+    // request cannot help, so this is never retryable.
+    return new CapgateError({
+      kind: "http",
+      code: "idempotency_conflict",
+      status,
+      retryable: false,
+      message: `${operation} 409 idempotency_conflict: the Idempotency-Key was already used for different tool or args`,
     });
   }
 

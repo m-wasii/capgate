@@ -260,7 +260,12 @@ test("429 on authorize fails with a retry hint and never runs the tool", async (
       },
     );
     assert.equal(ran, 0, "tool must not run when authorize is rate limited");
-    assert.equal(mock.hits.filter((h) => h.endsWith("/authorize")).length, 1);
+    // A keyed authorize retries; the tool still never runs, and the hint survives the retries.
+    assert.equal(
+      mock.hits.filter((h) => h.endsWith("/authorize")).length,
+      MAX_ATTEMPTS,
+      "a keyed authorize retries a 429 up to MAX_ATTEMPTS before surfacing the failure",
+    );
     assert.equal(mock.hits.filter((h) => h.endsWith("/settle")).length, 0);
   } finally {
     await mock.close();
