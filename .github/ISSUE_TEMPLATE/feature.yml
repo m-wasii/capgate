@@ -1,0 +1,56 @@
+name: Feature request
+description: Propose a change to the policy, gate, local meter, or MCP surface.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What can you not do today, and what does that cost you? Describe the situation, not the implementation.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: The behaviour you want, including what the gate should decide and what it should charge.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds or other designs you rejected, and why.
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Policy or cost derivation
+        - Gate / approvals
+        - Local meter
+        - Cloud client (HTTP contract)
+        - MCP server / tool registration
+        - Docs or tooling
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: The `version` in package.json, or `git rev-parse --short HEAD`.
+      placeholder: 0.1.0
+    validations:
+      required: false
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope check
+      options:
+        - label: This changes behaviour in this OSS repo (not only the private `capgate-cloud` control plane).
+          required: false
+        - label: I am willing to open a PR for this.
+          required: false
