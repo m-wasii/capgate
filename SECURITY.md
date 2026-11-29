@@ -11,11 +11,9 @@ or act when the operator meant to block it.
 
 1. **Preferred:** GitHub private vulnerability reporting — [Security → Report a vulnerability](https://github.com/m-wasii/capgate/security/advisories/new).
    This opens an advisory visible only to you and the maintainers.
-2. **If private vulnerability reporting is unavailable** (for example a fork or a mirror without
-   advisories), email **security@capgate.example**.
-
-   > OPERATOR ACTION: `security@capgate.example` is a placeholder. Replace it with a monitored
-   > maintainer address before relying on email as a fallback channel.
+2. **From a fork, mirror, or copy of this repo** without advisories enabled: report it on the
+   upstream repository — [m-wasii/capgate → Security → Report a vulnerability](https://github.com/m-wasii/capgate/security/advisories/new).
+   There is no email fallback channel yet; use the advisory form.
 
 Include the affected version or commit, whether you are on the local YAML path or the hosted control
 plane, the tool name and arguments involved, and the smallest reproduction you can share. Redact
