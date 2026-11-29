@@ -24,6 +24,7 @@ export interface ApprovalRecord {
   toolName: string;
   args: unknown;
   status: "pending" | "approved" | "denied";
+  expiresAt?: string;
 }
 
 /** Per-request timeout. A paused Railway deployment must fail fast, not hang the agent. */

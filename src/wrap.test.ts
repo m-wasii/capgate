@@ -254,7 +254,7 @@ test("tools/list forwards upstream schemas verbatim and namespaces policy ids", 
   const { tools } = await h.client.listTools();
   assert.deepEqual(
     tools.map((tool) => tool.name).sort(),
-    ["wrap__big", "wrap__boom", "wrap__crash", "wrap__echo"],
+    ["capgate_approval_status", "wrap__big", "wrap__boom", "wrap__crash", "wrap__echo"],
   );
 
   const echo = tools.find((tool) => tool.name === "wrap__echo");

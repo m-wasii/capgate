@@ -61,7 +61,7 @@ In a Cursor chat with **capgate** tools enabled:
 
 1. **`capgate_status`** — confirms kill switch, daily cap ($5 default), and spend so far from the control plane.
 2. **`capgate_demo_search`** — low risk; should **allow** and charge **$0.01** against the daily meter.
-3. **`capgate_demo_refund`** — spend risk; should **block** with `needs_approval` until you approve in the **capgate-cloud dashboard** (then the MCP polls and completes the call).
+3. **`capgate_demo_refund`** — spend risk; returns immediately with `pending_approval`, an approval id, and a url ending `/?approval=<id>`. Approve it in the **capgate-cloud dashboard**, then call **`capgate_approval_status`** with that id to finish the refund. `CAPGATE_BLOCK_ON_APPROVAL=1` keeps the old blocking poll and is discouraged.
 4. **`capgate_dogfood_ping`** — non-demo stub (registered in OSS `src/index.ts`). In the dashboard **Tool policies**, add `capgate_dogfood_ping` with risk **low** and cost **0.005** USD, then call it from Cursor with an optional `message`. It should **allow** without approval and charge against the daily meter.
 
 If a tool name is not in policy, Capgate returns **`unknown_tool`**—that is intentional.

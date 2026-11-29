@@ -16,13 +16,23 @@ import {
   type CallToolResult,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
-import { gatedRun } from "./gate.js";
+import { approvalPendingContent, approvalStatus, ApprovalPendingError, gatedRun } from "./gate.js";
 import { hashArgs } from "./policy.js";
 
 /** The SDK's default read buffer is 10 MB; upstreams legitimately return larger payloads. */
 const MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 const POLICY_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const DEFAULT_LABEL = "wrap";
+
+const APPROVAL_STATUS_TOOL: Tool = {
+  name: "capgate_approval_status",
+  description: "Finish a gated call once its approval is decided. Reuses the original idempotency key.",
+  inputSchema: {
+    type: "object",
+    properties: { approvalId: { type: "string" } },
+    required: ["approvalId"],
+  },
+};
 
 export interface WrapUpstream {
   command: string;
@@ -264,6 +274,7 @@ export async function startWrapProxy(options: WrapOptions): Promise<WrapHandle> 
         if (e instanceof UpstreamUnavailableError) {
           return toolError(`upstream_unavailable: ${e.message}`);
         }
+        if (e instanceof ApprovalPendingError) return approvalPendingContent(e);
         return toolError(messageOf(e));
       }
     })().finally(() => {
@@ -279,12 +290,22 @@ export async function startWrapProxy(options: WrapOptions): Promise<WrapHandle> 
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: session.tools.map((tool) => ({ ...tool, name: policyIdFor(label, tool.name) })),
+    tools: [
+      ...session.tools.map((tool) => ({ ...tool, name: policyIdFor(label, tool.name) })),
+      APPROVAL_STATUS_TOOL,
+    ],
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, _meta } = request.params;
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
+    if (name === "capgate_approval_status") {
+      const approvalId = args.approvalId;
+      if (typeof approvalId !== "string" || approvalId.length === 0) {
+        return toolError("capgate_approval_status requires approvalId");
+      }
+      return approvalStatus(approvalId);
+    }
     const upstreamName = policyIds.get(name);
     if (upstreamName === undefined) return toolError(`capgate blocked: unknown_tool (${name})`);
     if (unavailable !== null) return toolError(`upstream_unavailable: ${unavailable.message}`);

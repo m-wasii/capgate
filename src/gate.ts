@@ -11,6 +11,7 @@ import {
   cloudRelease,
   cloudSettle,
   sleep,
+  type ApprovalRecord,
 } from "./client.js";
 import { loadPolicy, localCharge, localCommit, localRefund } from "./local.js";
 import { USAGE_META_KEY, type Usage } from "./policy.js";
@@ -77,6 +78,148 @@ function settlementFor(result: unknown, options: GateOptions): Settlement {
  */
 function newIdempotencyKey(): string {
   return randomUUID();
+}
+
+/** Discouraged: holds the tool call for CAPGATE_APPROVAL_TIMEOUT_MS (default 120s). */
+function blockOnApproval(): boolean {
+  return process.env.CAPGATE_BLOCK_ON_APPROVAL === "1";
+}
+
+/** Default 0 so a needs_approval call returns immediately. Clamped to 0..30s. */
+function approvalGraceMs(): number {
+  const raw = process.env.CAPGATE_APPROVAL_GRACE_MS;
+  if (raw === undefined || raw.trim() === "") return 0;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return 0;
+  return Math.min(30_000, Math.max(0, parsed));
+}
+
+function dashboardUrl(apiUrl: string, approvalId: string): string {
+  const base = (process.env.CAPGATE_DASHBOARD_URL?.trim() || apiUrl).replace(/\/$/, "");
+  return `${base}/?approval=${encodeURIComponent(approvalId)}`;
+}
+
+function expiryOf(record: ApprovalRecord, timeoutMs: number): { expiresAt: string; deadlineMs: number } {
+  const parsed = record.expiresAt === undefined ? Number.NaN : Date.parse(record.expiresAt);
+  if (Number.isFinite(parsed)) return { expiresAt: new Date(parsed).toISOString(), deadlineMs: parsed };
+  const deadlineMs = Date.now() + timeoutMs;
+  return { expiresAt: new Date(deadlineMs).toISOString(), deadlineMs };
+}
+
+const GRACE_POLL_MS = 100;
+const BLOCK_POLL_MS = 1_500;
+const MAX_PENDING = 20;
+
+interface PendingCall {
+  run: () => unknown;
+  args: Record<string, unknown>;
+  options: GateOptions;
+  idempotencyKey: string;
+  toolName: string;
+  deadlineMs: number;
+  expiresAt: string;
+  url: string;
+}
+
+const pendingCalls = new Map<string, PendingCall>();
+const completing = new Map<string, Promise<ToolContent>>();
+
+function prunePending(now = Date.now()): void {
+  for (const [id, call] of pendingCalls) {
+    if (call.deadlineMs <= now) pendingCalls.delete(id);
+  }
+}
+
+function rememberPending(id: string, call: PendingCall): void {
+  prunePending();
+  if (pendingCalls.has(id)) pendingCalls.delete(id);
+  pendingCalls.set(id, call);
+  while (pendingCalls.size > MAX_PENDING) {
+    const oldest = pendingCalls.keys().next().value;
+    if (oldest === undefined) break;
+    pendingCalls.delete(oldest);
+  }
+}
+
+/** Thrown instead of blocking. `registerGatedTool` turns it into a pending envelope. */
+export class ApprovalPendingError extends Error {
+  readonly approvalId: string;
+  readonly expiresAt: string;
+  readonly url: string;
+  readonly toolName: string;
+  readonly args: Record<string, unknown>;
+
+  constructor(detail: {
+    approvalId: string;
+    expiresAt: string;
+    url: string;
+    toolName: string;
+    args: Record<string, unknown>;
+  }) {
+    super(`capgate approval pending ${detail.approvalId}`);
+    this.name = "ApprovalPendingError";
+    this.approvalId = detail.approvalId;
+    this.expiresAt = detail.expiresAt;
+    this.url = detail.url;
+    this.toolName = detail.toolName;
+    this.args = detail.args;
+  }
+}
+
+interface ToolContent {
+  content: { type: "text"; text: string }[];
+  isError?: boolean;
+  _meta?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+function textResult(text: string, isError = false): ToolContent {
+  return isError
+    ? { content: [{ type: "text", text }], isError: true }
+    : { content: [{ type: "text", text }] };
+}
+
+export function approvalPendingContent(error: ApprovalPendingError): ToolContent {
+  return textResult(
+    JSON.stringify({
+      status: "pending_approval",
+      approvalId: error.approvalId,
+      expiresAt: error.expiresAt,
+      url: error.url,
+    }),
+  );
+}
+
+function toolSuccess(out: unknown): ToolContent {
+  if (typeof out === "string") return textResult(out);
+  if (!isGatedToolResult(out)) return textResult(JSON.stringify(out));
+  const usage = out.usage as unknown;
+  return {
+    content: [{ type: "text", text: out.text }],
+    ...(usage === undefined || usage === null
+      ? {}
+      : { _meta: { [USAGE_META_KEY]: stampUsageSource(usage) } }),
+  };
+}
+
+async function pollApproval(
+  apiUrl: string,
+  apiKey: string,
+  approvalId: string,
+  waitMs: number,
+  pollMs: number,
+): Promise<ApprovalRecord | undefined> {
+  const deadline = Date.now() + waitMs;
+  let latest: ApprovalRecord | undefined;
+  while (Date.now() < deadline) {
+    latest = await cloudGetApproval(apiUrl, apiKey, approvalId);
+    const status = latest.status as string;
+    if (status === "approved" || status === "denied" || status === "expired") return latest;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await sleep(Math.min(pollMs, remaining));
+  }
+  return latest;
 }
 
 async function runAfterAuthorize<T>(
@@ -146,16 +289,33 @@ export async function gatedRun<T>(
     }
     if (decision.reason === "needs_approval") {
       const approval = await cloudCreateApproval(apiUrl, apiKey, toolName, args);
-      const deadline = Date.now() + approvalTimeoutMs;
-      while (Date.now() < deadline) {
-        const cur = await cloudGetApproval(apiUrl, apiKey, approval.id);
-        if (cur.status === "approved") {
-          return runAfterAuthorize(apiUrl, apiKey, toolName, args, approval.id, idempotencyKey, run, options);
-        }
-        if (cur.status === "denied") throw new Error(`capgate denied approval ${approval.id}`);
-        await sleep(1500);
+      const { expiresAt, deadlineMs } = expiryOf(approval, approvalTimeoutMs);
+      const url = dashboardUrl(apiUrl, approval.id);
+      const blocking = blockOnApproval();
+      const waitMs = blocking ? approvalTimeoutMs : approvalGraceMs();
+      const polled =
+        waitMs > 0
+          ? await pollApproval(apiUrl, apiKey, approval.id, waitMs, blocking ? BLOCK_POLL_MS : GRACE_POLL_MS)
+          : undefined;
+      const polledStatus = polled?.status as string | undefined;
+      if (polledStatus === "approved") {
+        return runAfterAuthorize(apiUrl, apiKey, toolName, args, approval.id, idempotencyKey, run, options);
       }
-      throw new Error(`capgate approval timed out (${approval.id})`);
+      if (polledStatus === "denied") throw new Error(`capgate denied approval ${approval.id}`);
+      if (blocking || polledStatus === "expired") {
+        throw new Error(`capgate approval timed out (${approval.id})`);
+      }
+      rememberPending(approval.id, {
+        run,
+        args,
+        options,
+        idempotencyKey,
+        toolName,
+        deadlineMs,
+        expiresAt,
+        url,
+      });
+      throw new ApprovalPendingError({ approvalId: approval.id, expiresAt, url, toolName, args });
     }
     throw new Error(`capgate blocked: ${decision.reason}`);
   }
@@ -206,19 +366,92 @@ export function registerGatedTool(
       );
       // The plain-string envelope stays byte-identical; a metered result carries the same
       // frozen `_meta` key a wrapped server would, so downstream clients can read it.
-      if (typeof out === "string") return { content: [{ type: "text", text: out }] };
-      const usage = out.usage as unknown;
-      return {
-        content: [{ type: "text", text: out.text }],
-        ...(usage === undefined || usage === null
-          ? {}
-          : { _meta: { [USAGE_META_KEY]: stampUsageSource(usage) } }),
-      };
+      return toolSuccess(out);
     } catch (e) {
-      return {
-        content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }],
-        isError: true,
-      };
+      if (e instanceof ApprovalPendingError) return approvalPendingContent(e);
+      return textResult(e instanceof Error ? e.message : String(e), true);
     }
   });
+}
+
+/** Check one approval and, once it is approved, finish the original call in this process. */
+export async function approvalStatus(approvalId: string): Promise<ToolContent> {
+  const existing = completing.get(approvalId);
+  if (existing) return existing;
+  const promise = finishApproval(approvalId).finally(() => {
+    completing.delete(approvalId);
+  });
+  completing.set(approvalId, promise);
+  return promise;
+}
+
+async function finishApproval(approvalId: string): Promise<ToolContent> {
+  const { apiUrl, apiKey } = gatePaths();
+  if (!apiUrl) return textResult("capgate approval status requires CAPGATE_API_URL", true);
+
+  const cur = await cloudGetApproval(apiUrl, apiKey, approvalId);
+  prunePending();
+  const status = cur.status as string;
+
+  if (status === "denied" || status === "expired") {
+    pendingCalls.delete(approvalId);
+    return textResult(JSON.stringify({ status, approvalId }));
+  }
+
+  if (status !== "approved") {
+    const call = pendingCalls.get(approvalId);
+    return textResult(
+      JSON.stringify({
+        status: "pending_approval",
+        approvalId,
+        expiresAt: call?.expiresAt ?? cur.expiresAt ?? "",
+        url: call?.url ?? dashboardUrl(apiUrl, approvalId),
+      }),
+    );
+  }
+
+  const call = pendingCalls.get(approvalId);
+  if (call === undefined || call.deadlineMs <= Date.now()) {
+    pendingCalls.delete(approvalId);
+    return textResult(
+      JSON.stringify({ status: "unknown", detail: "original call is gone; run the tool again" }),
+    );
+  }
+
+  pendingCalls.delete(approvalId);
+  let started = false;
+  try {
+    const out = await runAfterAuthorize(
+      apiUrl,
+      apiKey,
+      call.toolName,
+      call.args,
+      approvalId,
+      call.idempotencyKey,
+      () => {
+        started = true;
+        return call.run();
+      },
+      call.options,
+    );
+    return toolSuccess(out);
+  } catch (e) {
+    if (!started) rememberPending(approvalId, call);
+    return textResult(e instanceof Error ? e.message : String(e), true);
+  }
+}
+
+export function registerApprovalStatusTool(server: McpServer) {
+  return server.tool(
+    "capgate_approval_status",
+    "Finish a gated call once its approval is decided. Reuses the original idempotency key.",
+    { approvalId: z.string() },
+    async ({ approvalId }) => {
+      try {
+        return await approvalStatus(String(approvalId));
+      } catch (e) {
+        return textResult(e instanceof Error ? e.message : String(e), true);
+      }
+    },
+  );
 }
