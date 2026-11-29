@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/m-wasii/capgate/security/advisories/new
+    about: Gate bypass, cap bypass, meter tampering, approval replay, or API key leakage. Private advisory only — do not open a public issue.
+  - name: Report a conduct incident
+    url: https://github.com/m-wasii/capgate/security/advisories/new
+    about: Community behaviour falls under CODE_OF_CONDUCT.md. Report privately; see CONTRIBUTING.md for how to contribute.

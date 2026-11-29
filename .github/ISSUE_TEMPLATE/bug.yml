@@ -1,0 +1,70 @@
+name: Bug report
+description: Something does not work as documented.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Reporting a vulnerability?** Do not use this form. A gate bypass, cap bypass, meter tampering,
+        approval replay, or API key leak goes through [SECURITY.md](../SECURITY.md) or the repository
+        Security tab. Public issues are not a private channel.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: "Actual behaviour, including the exact `capgate blocked: …` reason if the gate returned one."
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence — policy YAML snippet, tool name, arguments, and whether `CAPGATE_API_URL` or `CAPGATE_POLICY` was set.
+      placeholder: |
+        1. policy.yaml contains …
+        2. run `npm start` with …
+        3. call `capgate_demo_refund` with …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What you expected the gate or tool to do instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: The `version` in package.json, or `git rev-parse --short HEAD`.
+      placeholder: 0.1.0 / d603998
+    validations:
+      required: true
+  - type: dropdown
+    id: path
+    attributes:
+      label: Which path?
+      description: Where the call was gated.
+      options:
+        - Local YAML (CAPGATE_POLICY)
+        - Hosted control plane (CAPGATE_API_URL)
+        - Build, test, or tooling
+    validations:
+      required: true
+  - type: checkboxes
+    id: security-relevant
+    attributes:
+      label: Security-relevant?
+      options:
+        - label: This is a gate, cap, approval, meter, or API-key bypass — I understand it must be reported privately per SECURITY.md and not in this public issue.
+          required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or output
+      description: Relevant stderr/stdout. Redact `cg_…` API keys and any real secrets.
+      render: shell
+    validations:
+      required: false

@@ -111,6 +111,14 @@ On the hosted path, [`gatedRun`](./src/gate.ts) calls **`POST /api/v1/authorize`
 
 `POST /api/v1/commit` remains for legacy integrations; the bundled MCP server uses authorize → run → settle/release.
 
+## Security
+
+Report suspected gate or cap bypasses privately — see [SECURITY.md](SECURITY.md). Do not open a public issue for a vulnerability; that file lists what is in scope and the response targets.
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR: one branch per issue (`feat/cap-<n>-<slug>`), DCO sign-off (`git commit -s`), exact `CAP-N: <issue title>` PR titles, and test-first evidence. Community expectations are in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+
 ## License
 
 CapGate is licensed under the [Apache License, Version 2.0](LICENSE). Third-party components and their licenses are listed in [NOTICE](NOTICE).
