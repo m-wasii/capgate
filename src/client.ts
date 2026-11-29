@@ -49,8 +49,14 @@ function retryBaseMs(): number {
 interface RequestOptions {
   method?: "GET" | "POST";
   body?: unknown;
-  /** Only idempotent reads may be retried. Unsafe calls run exactly once. */
+  /**
+   * Retries are safe for idempotent reads, and for spend calls only when they carry an
+   * `Idempotency-Key`: the control plane replays the first result instead of charging again.
+   * Without a key an unsafe call runs exactly once.
+   */
   retryable?: boolean;
+  /** Sent as `Idempotency-Key`. Never logged. */
+  idempotencyKey?: string;
 }
 
 export function sleep(ms: number): Promise<void> {
@@ -83,6 +89,9 @@ async function requestOnce<T>(
       headers: {
         authorization: `Bearer ${apiKey}`,
         ...(options.body === undefined ? {} : { "content-type": "application/json" }),
+        ...(options.idempotencyKey === undefined
+          ? {}
+          : { "Idempotency-Key": options.idempotencyKey }),
       },
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       signal: AbortSignal.timeout(timeoutMs),
@@ -188,12 +197,16 @@ export async function cloudAuthorize(
   toolName: string,
   args: Record<string, unknown> = {},
   approvalId?: string,
+  idempotencyKey?: string,
 ): Promise<AuthorizeResult> {
-  // Never retried: a double authorize double-charges.
+  // A keyed authorize is safe to retry: the server replays the authorization it already
+  // minted for this key, so the retry cannot double-charge. Unkeyed, it is unsafe.
   return request<AuthorizeResult>("authorize", `${baseUrl}/api/v1/authorize`, apiKey, {
     method: "POST",
     // The server prices the call from `args` and binds the approval to `hashArgs(args)`.
     body: { toolName, args, approvalId },
+    retryable: idempotencyKey !== undefined,
+    idempotencyKey,
   });
 }
 
@@ -203,15 +216,19 @@ export async function cloudSettle(
   authorizationId: string,
   usage?: Usage,
   usageMissing?: boolean,
+  idempotencyKey?: string,
 ): Promise<CloudStatus> {
   // Tokens are known only after the run, so the token true-up rides settle, not authorize.
   const body: Record<string, unknown> = { authorizationId };
   if (usage !== undefined) body.usage = usage;
   if (usageMissing === true) body.usageMissing = true;
-  // Never retried: a replayed settle returns `already_consumed`.
+  // A keyed settle replays the recorded settlement, so a retry is safe. Unkeyed, a replay
+  // is rejected as `already_consumed`, so the call runs exactly once.
   return request<CloudStatus>("settle", `${baseUrl}/api/v1/settle`, apiKey, {
     method: "POST",
     body,
+    retryable: idempotencyKey !== undefined,
+    idempotencyKey,
   });
 }
 
@@ -219,10 +236,14 @@ export async function cloudRelease(
   baseUrl: string,
   apiKey: string,
   authorizationId: string,
+  idempotencyKey?: string,
 ): Promise<CloudStatus> {
-  // Never retried: refunds must not be replayed.
+  // A keyed release refunds once and replays the first result, so a retry is safe. Unkeyed,
+  // a replay would be rejected as `already_consumed`.
   return request<CloudStatus>("release", `${baseUrl}/api/v1/release`, apiKey, {
     method: "POST",
     body: { authorizationId },
+    retryable: idempotencyKey !== undefined,
+    idempotencyKey,
   });
 }

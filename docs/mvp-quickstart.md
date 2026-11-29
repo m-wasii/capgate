@@ -111,6 +111,19 @@ Same tool sequence as Path A:
 
 ---
 
+## Crash safety: idempotency keys
+
+Every gated call mints **one** idempotency key and reuses it for that call's authorize, settle and release. The key travels as the `Idempotency-Key` header and is never logged.
+
+- **Scope:** a key is unique per `(apiKeyId, key)`. The control plane replays the original authorization, settlement or refund for a key it has already seen, so a transport retry or a client crash between authorize and settle cannot charge twice.
+- **Conflict:** the same key with a different tool name or args is rejected with **`409 idempotency_conflict`** (`CapgateError` code `idempotency_conflict`, never retried). Failing loudly is intentional — silently charging a different call would hide the bug.
+- **Lifetime:** the key lives as long as its authorization row. Audit retention prunes old rows, and **after the row is pruned the same key is a new charge** — keys are a crash-safety window, not a permanent dedupe ledger.
+- **No key:** a client that sends no `Idempotency-Key` keeps the old one-shot semantics — unkeyed calls are not retried, and an unkeyed settle replay is rejected as `already_consumed`.
+
+So the retry rule is: **a spend call is safe to retry only when it carries a key**. Unkeyed, it runs exactly once.
+
+---
+
 ## Gate your own tools next
 
 `capgate_demo_*` tools are teaching stubs. Register real MCP tools with `registerGatedTool` and add matching entries under `tools:` in policy (local YAML or cloud dashboard). See [examples/gated-tool-stub.ts](../examples/gated-tool-stub.ts) and [README](../README.md#gate-your-own-mcp-tools).

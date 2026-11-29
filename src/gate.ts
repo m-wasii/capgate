@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -70,22 +71,31 @@ function settlementFor(result: unknown, options: GateOptions): Settlement {
   return { usageMissing: options.tokenMetered === true };
 }
 
+/**
+ * One key per logical gated call, shared by its authorize, settle and release. Never logged
+ * and never regenerated on retry: a new key is a new charge.
+ */
+function newIdempotencyKey(): string {
+  return randomUUID();
+}
+
 async function runAfterAuthorize<T>(
   apiUrl: string,
   apiKey: string,
   toolName: string,
   args: Record<string, unknown>,
   approvalId: string | undefined,
+  idempotencyKey: string,
   run: () => T | Promise<T>,
   options: GateOptions = {},
 ): Promise<T> {
-  const auth = await cloudAuthorize(apiUrl, apiKey, toolName, args, approvalId);
+  const auth = await cloudAuthorize(apiUrl, apiKey, toolName, args, approvalId, idempotencyKey);
   let out: T;
   try {
     out = await run();
   } catch (e) {
     try {
-      await cloudRelease(apiUrl, apiKey, auth.authorizationId);
+      await cloudRelease(apiUrl, apiKey, auth.authorizationId, idempotencyKey);
     } catch {
       // Best-effort refund; surface the tool failure.
     }
@@ -95,7 +105,14 @@ async function runAfterAuthorize<T>(
   // settle failure propagates with the spend still charged — the tool already ran.
   // Tokens are a settle-time true-up on top of the authorized action cost.
   const settlement = settlementFor(out, options);
-  await cloudSettle(apiUrl, apiKey, auth.authorizationId, settlement.usage, settlement.usageMissing);
+  await cloudSettle(
+    apiUrl,
+    apiKey,
+    auth.authorizationId,
+    settlement.usage,
+    settlement.usageMissing,
+    idempotencyKey,
+  );
   return out;
 }
 
@@ -120,9 +137,12 @@ export async function gatedRun<T>(
   const { apiUrl, apiKey, policyPath, meterPath, approvalTimeoutMs } = gatePaths();
 
   if (apiUrl) {
+    // One key for the whole logical call, so an approval wait or a transport retry replays
+    // rather than charging twice.
+    const idempotencyKey = newIdempotencyKey();
     const decision = await cloudDecide(apiUrl, apiKey, toolName, args);
     if (decision.allow) {
-      return runAfterAuthorize(apiUrl, apiKey, toolName, args, undefined, run, options);
+      return runAfterAuthorize(apiUrl, apiKey, toolName, args, undefined, idempotencyKey, run, options);
     }
     if (decision.reason === "needs_approval") {
       const approval = await cloudCreateApproval(apiUrl, apiKey, toolName, args);
@@ -130,7 +150,7 @@ export async function gatedRun<T>(
       while (Date.now() < deadline) {
         const cur = await cloudGetApproval(apiUrl, apiKey, approval.id);
         if (cur.status === "approved") {
-          return runAfterAuthorize(apiUrl, apiKey, toolName, args, approval.id, run, options);
+          return runAfterAuthorize(apiUrl, apiKey, toolName, args, approval.id, idempotencyKey, run, options);
         }
         if (cur.status === "denied") throw new Error(`capgate denied approval ${approval.id}`);
         await sleep(1500);
