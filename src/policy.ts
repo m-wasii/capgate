@@ -34,12 +34,25 @@ export interface ToolPolicy {
   tokenMetered?: boolean;
 }
 
+/** A full-string glob. `*` is the only wildcard; the pattern is never compiled. */
+export interface PatternRule extends ToolPolicy {
+  match: string;
+}
+
+export interface PolicyDefaults {
+  /** `"deny"` is today's unknown_tool. A tool policy prices every name that nothing else matched. */
+  unknownTool: "deny" | ToolPolicy;
+}
+
 export interface Policy {
   dailySpendCapUsd: number;
   killed: boolean;
   tools: Record<string, ToolPolicy>;
   /** Token rate card. Absent means no token can be priced; the action cost is unchanged. */
   pricing?: PricingPolicy;
+  /** Checked after an exact name misses. Longer literal wins; equal length keeps the earlier rule. */
+  patterns?: PatternRule[];
+  defaults?: PolicyDefaults;
 }
 
 export type UsageSource = "tool" | "proxy" | "client";
@@ -230,6 +243,8 @@ export type Decision =
   | {
       allow: false;
       reason: "killed" | "unknown_tool" | "cap" | "needs_approval" | "invalid_cost";
+      /** Closest registered names for `unknown_tool`. Omitted when none are close. */
+      suggestions?: string[];
     };
 
 /** A cost that cannot be derived from the args. Always blocks; never charges zero silently. */
@@ -319,6 +334,144 @@ export function validateCostSpec(spec: CostSpec): void {
   }
 
   throw new InvalidCostError(`unknown cost.kind ${JSON.stringify((spec as { kind?: unknown }).kind)}`);
+}
+
+const MAX_MATCH = 128;
+// shortcut: suggestions stop at edit distance 3, widen if operators need a looser "did you mean"
+const SUGGESTION_DISTANCE = 3;
+
+function matchProblem(match: unknown): string | undefined {
+  if (typeof match !== "string" || match.length === 0 || match.length > MAX_MATCH) {
+    return `pattern match must be 1..${MAX_MATCH} characters`;
+  }
+  let literals = 0;
+  for (let i = 0; i < match.length; i++) {
+    const ch = match[i];
+    const code = match.charCodeAt(i);
+    if (ch === "?" || ch === "[" || ch === "{" || code < 0x20 || code === 0x7f) {
+      return `pattern match contains a forbidden character ${JSON.stringify(ch)}`;
+    }
+    if (ch !== "*") literals += 1;
+  }
+  if (literals === 0) return "pattern match must contain a non-* character";
+  return undefined;
+}
+
+/** Two pointers. Policy text is never compiled: a `RegExp` built from a match is an attack. */
+function globMatch(pattern: string, name: string): boolean {
+  let patternIndex = 0;
+  let nameIndex = 0;
+  let star = -1;
+  let mark = 0;
+  while (nameIndex < name.length) {
+    if (patternIndex < pattern.length && pattern[patternIndex] === "*") {
+      star = patternIndex;
+      mark = nameIndex;
+      patternIndex += 1;
+      continue;
+    }
+    if (patternIndex < pattern.length && pattern[patternIndex] === name[nameIndex]) {
+      patternIndex += 1;
+      nameIndex += 1;
+      continue;
+    }
+    if (star === -1) return false;
+    patternIndex = star + 1;
+    mark += 1;
+    nameIndex = mark;
+  }
+  while (patternIndex < pattern.length && pattern[patternIndex] === "*") patternIndex += 1;
+  return patternIndex === pattern.length;
+}
+
+function specificity(match: string): number {
+  let literals = 0;
+  for (let i = 0; i < match.length; i++) if (match[i] !== "*") literals += 1;
+  return literals;
+}
+
+/** Shape of one pattern, including the same `costUsd === minimum` rule as an exact tool. */
+export function validatePatternRule(rule: PatternRule): void {
+  if (rule === null || typeof rule !== "object") throw new Error("pattern must be an object");
+  const problem = matchProblem(rule.match);
+  if (problem) throw new Error(problem);
+  validateToolPolicy(rule.match, rule);
+}
+
+/** `"deny"`, or a tool policy that can price a call. A bad cost spec cannot become a default. */
+export function validateUnknownDefault(unknownTool: PolicyDefaults["unknownTool"]): void {
+  if (unknownTool === "deny") return;
+  if (unknownTool === null || typeof unknownTool !== "object" || Array.isArray(unknownTool)) {
+    throw new Error('defaults.unknownTool must be "deny" or a tool policy');
+  }
+  validateToolPolicy("defaults.unknownTool", unknownTool);
+}
+
+export interface ResolvedTool {
+  tool: ToolPolicy;
+  via: "exact" | "pattern" | "default";
+}
+
+/**
+ * Exact name, then the most specific matching pattern, then `defaults.unknownTool`.
+ * `undefined` means deny. Unsafe matches (including `*` alone) are ignored, not applied.
+ */
+export function resolveToolPolicy(policy: Policy, name: string): ResolvedTool | undefined {
+  if (Object.hasOwn(policy.tools, name)) return { tool: policy.tools[name], via: "exact" };
+
+  let best: { tool: ToolPolicy; specificity: number; index: number } | undefined;
+  const patterns = policy.patterns ?? [];
+  for (let index = 0; index < patterns.length; index++) {
+    const rule = patterns[index];
+    if (rule === null || typeof rule !== "object") continue;
+    if (matchProblem(rule.match) !== undefined) continue;
+    if (!globMatch(rule.match, name)) continue;
+    const score = specificity(rule.match);
+    if (best === undefined || score > best.specificity || (score === best.specificity && index < best.index)) {
+      best = { tool: rule, specificity: score, index };
+    }
+  }
+  if (best) return { tool: best.tool, via: "pattern" };
+
+  const unknown = policy.defaults?.unknownTool;
+  if (unknown !== undefined && unknown !== "deny") return { tool: unknown, via: "default" };
+  return undefined;
+}
+
+function editDistance(left: string, right: string, max: number): number {
+  if (left === right) return 0;
+  if (Math.abs(left.length - right.length) > max) return max + 1;
+  let previous = new Array<number>(right.length + 1);
+  let current = new Array<number>(right.length + 1);
+  for (let column = 0; column <= right.length; column++) previous[column] = column;
+  for (let row = 1; row <= left.length; row++) {
+    current[0] = row;
+    let rowBest = current[0];
+    const leftChar = left[row - 1];
+    for (let column = 1; column <= right.length; column++) {
+      const replace = leftChar === right[column - 1] ? 0 : 1;
+      const distance = Math.min(previous[column] + 1, current[column - 1] + 1, previous[column - 1] + replace);
+      current[column] = distance;
+      if (distance < rowBest) rowBest = distance;
+    }
+    if (rowBest > max) return max + 1;
+    const swap = previous;
+    previous = current;
+    current = swap;
+  }
+  return previous[right.length];
+}
+
+/** Registered tool names within edit distance 3, nearest first, then lexicographic. */
+export function closestToolNames(policy: Policy, name: string, limit = 5): string[] {
+  if (limit <= 0) return [];
+  const ranked: { candidate: string; distance: number }[] = [];
+  for (const candidate of Object.keys(policy.tools)) {
+    const distance = editDistance(name, candidate, SUGGESTION_DISTANCE);
+    if (distance <= SUGGESTION_DISTANCE) ranked.push({ candidate, distance });
+  }
+  ranked.sort((a, b) => a.distance - b.distance || (a.candidate < b.candidate ? -1 : 1));
+  return ranked.slice(0, limit).map((row) => row.candidate);
 }
 
 /** Validate one tool entry at policy load: spec shape and the `costUsd === minimum` invariant. */
@@ -415,8 +568,14 @@ export function decide(
   args: Record<string, unknown> = {},
 ): Decision {
   if (policy.killed) return { allow: false, reason: "killed" };
-  if (!Object.hasOwn(policy.tools, toolName)) return { allow: false, reason: "unknown_tool" };
-  const tool = policy.tools[toolName];
+  const resolved = resolveToolPolicy(policy, toolName);
+  if (!resolved) {
+    const suggestions = closestToolNames(policy, toolName);
+    return suggestions.length > 0
+      ? { allow: false, reason: "unknown_tool", suggestions }
+      : { allow: false, reason: "unknown_tool" };
+  }
+  const tool = resolved.tool;
 
   let costUsd: number;
   try {

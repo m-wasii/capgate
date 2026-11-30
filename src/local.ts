@@ -11,24 +11,60 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { applySpend, computeCost, decide, utcDay, validateToolPolicy, type Decision, type Meter, type Policy } from "./policy.js";
+import {
+  applySpend,
+  computeCost,
+  decide,
+  resolveToolPolicy,
+  utcDay,
+  validatePatternRule,
+  validateToolPolicy,
+  validateUnknownDefault,
+  type Decision,
+  type Meter,
+  type Policy,
+} from "./policy.js";
 
 export function loadPolicy(path: string): Policy {
   const raw = parseYaml(readFileSync(path, "utf8")) as Policy;
   if (typeof raw.dailySpendCapUsd !== "number" || !raw.tools) {
     throw new Error(`invalid policy at ${path}`);
   }
+  const invalid = (error: unknown) =>
+    new Error(`invalid policy at ${path}: ${error instanceof Error ? error.message : String(error)}`);
   for (const [name, tool] of Object.entries(raw.tools)) {
     try {
       validateToolPolicy(name, tool);
     } catch (e) {
-      throw new Error(`invalid policy at ${path}: ${e instanceof Error ? e.message : String(e)}`);
+      throw invalid(e);
+    }
+  }
+  if (raw.patterns !== undefined) {
+    if (!Array.isArray(raw.patterns)) throw new Error(`invalid policy at ${path}: patterns must be a list`);
+    for (const rule of raw.patterns) {
+      try {
+        validatePatternRule(rule);
+      } catch (e) {
+        throw invalid(e);
+      }
+    }
+  }
+  if (raw.defaults !== undefined) {
+    try {
+      if (raw.defaults === null || typeof raw.defaults !== "object" || Array.isArray(raw.defaults)) {
+        throw new Error("defaults must be an object");
+      }
+      validateUnknownDefault(raw.defaults.unknownTool);
+    } catch (e) {
+      throw invalid(e);
     }
   }
   return {
     dailySpendCapUsd: raw.dailySpendCapUsd,
     killed: Boolean(raw.killed),
     tools: raw.tools,
+    ...(raw.patterns === undefined ? {} : { patterns: raw.patterns }),
+    ...(raw.defaults === undefined ? {} : { defaults: raw.defaults }),
   };
 }
 
@@ -318,8 +354,9 @@ export function localCommit(
   args: Record<string, unknown> = {},
 ): Meter {
   return withMeterLock(meterPath, () => {
-    const tool = policy.tools[toolName];
-    if (!tool) throw new Error(`unknown tool ${toolName}`);
+    const resolved = resolveToolPolicy(policy, toolName);
+    if (!resolved) throw new Error(`unknown tool ${toolName}`);
+    const tool = resolved.tool;
     const meter = loadMeter(meterPath);
     const decision = decide(policy, meter, toolName, new Date(), args);
     // The caller has already authorized needs_approval tools; only the cap and the kill switch
@@ -394,8 +431,9 @@ export function localRefund(
     return withMeterLock(meterPath, () => {
       const meter = loadMeter(meterPath);
       observed = meter;
-      const tool = policy.tools[toolName];
-      if (!tool) return meter;
+      const resolved = resolveToolPolicy(policy, toolName);
+      if (!resolved) return meter;
+      const tool = resolved.tool;
       if (meter.day !== utcDay(now)) return meter;
       const costUsd = computeCost(tool, args);
       const refunded: Meter = {
