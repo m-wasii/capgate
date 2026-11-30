@@ -1,6 +1,18 @@
 dailySpendCapUsd: 5
 killed: false
 
+# Precedence: dailySpendCapUsd is sugar for { scope: all, window: day } and is
+# always checked. Every matching budget is checked too; the one with the
+# smallest remaining headroom binds, so a tighter per-tool cap blocks while the
+# global cap still has room. These sample caps sit above the $5 day cap.
+budgets:
+  - scope: all
+    window: month
+    capUsd: 100
+  - scope: tool:capgate_demo_refund
+    window: day
+    capUsd: 200
+
 # Token usage reporting (CAP-107). The wire carries tokens, never a price; the control plane
 # prices them with the rate card below. See docs/usage-reporting.md.
 #

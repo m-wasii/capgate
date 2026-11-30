@@ -13,10 +13,13 @@ import { dirname } from "node:path";
 import { parse as parseYaml } from "yaml";
 import {
   applySpend,
+  budgetBlockSuffix,
   computeCost,
   decide,
+  releaseSpend,
   resolveToolPolicy,
   utcDay,
+  validateBudgets,
   validatePatternRule,
   validateToolPolicy,
   validateUnknownDefault,
@@ -59,12 +62,20 @@ export function loadPolicy(path: string): Policy {
       throw invalid(e);
     }
   }
+  if (raw.budgets !== undefined) {
+    try {
+      validateBudgets(raw.budgets);
+    } catch (e) {
+      throw invalid(e);
+    }
+  }
   return {
     dailySpendCapUsd: raw.dailySpendCapUsd,
     killed: Boolean(raw.killed),
     tools: raw.tools,
     ...(raw.patterns === undefined ? {} : { patterns: raw.patterns }),
     ...(raw.defaults === undefined ? {} : { defaults: raw.defaults }),
+    ...(raw.budgets === undefined ? {} : { budgets: raw.budgets }),
   };
 }
 
@@ -195,14 +206,35 @@ function parseMeter(path: string, raw: string): Meter {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new MeterCorruptError(path, "expected a JSON object");
   }
-  const { day, spentUsd } = parsed as Partial<Meter>;
+  const { day, spentUsd, windows } = parsed as Partial<Meter>;
   if (typeof day !== "string" || day.length === 0) {
     throw new MeterCorruptError(path, `"day" must be a non-empty string, got ${JSON.stringify(day)}`);
   }
   if (typeof spentUsd !== "number" || !Number.isFinite(spentUsd) || spentUsd < 0) {
     throw new MeterCorruptError(path, `"spentUsd" must be a non-negative number, got ${JSON.stringify(spentUsd)}`);
   }
-  return { day, spentUsd };
+  const meter: Meter = { day, spentUsd };
+  const parsedWindows = parseWindows(path, windows);
+  if (parsedWindows) meter.windows = parsedWindows;
+  return meter;
+}
+
+function parseWindows(path: string, value: unknown): Record<string, number> | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new MeterCorruptError(path, `"windows" must be an object, got ${JSON.stringify(value)}`);
+  }
+  const windows: Record<string, number> = {};
+  for (const [key, spent] of Object.entries(value)) {
+    if (typeof spent !== "number" || !Number.isFinite(spent) || spent < 0) {
+      throw new MeterCorruptError(
+        path,
+        `"windows[${JSON.stringify(key)}]" must be a non-negative number, got ${JSON.stringify(spent)}`,
+      );
+    }
+    windows[key] = spent;
+  }
+  return Object.keys(windows).length > 0 ? windows : undefined;
 }
 
 /** Missing meter starts at zero; an unparseable or malformed meter throws MeterCorruptError. */
@@ -337,9 +369,10 @@ export function localDecide(
   meterPath: string,
   toolName: string,
   args: Record<string, unknown> = {},
+  keyId?: string,
 ) {
   const meter = loadMeter(meterPath);
-  return { decision: decide(policy, meter, toolName, new Date(), args), meter };
+  return { decision: decide(policy, meter, toolName, new Date(), args, { keyId }), meter };
 }
 
 /**
@@ -352,19 +385,21 @@ export function localCommit(
   meterPath: string,
   toolName: string,
   args: Record<string, unknown> = {},
+  keyId?: string,
 ): Meter {
   return withMeterLock(meterPath, () => {
     const resolved = resolveToolPolicy(policy, toolName);
     if (!resolved) throw new Error(`unknown tool ${toolName}`);
     const tool = resolved.tool;
     const meter = loadMeter(meterPath);
-    const decision = decide(policy, meter, toolName, new Date(), args);
+    const now = new Date();
+    const decision = decide(policy, meter, toolName, now, args, { keyId });
     // The caller has already authorized needs_approval tools; only the cap and the kill switch
     // are re-checked here, which is exactly what a concurrent caller can change.
     if (!decision.allow && decision.reason !== "needs_approval") {
-      throw new Error(`capgate blocked: ${decision.reason}`);
+      throw new Error(`capgate blocked: ${decision.reason}${budgetBlockSuffix(decision)}`);
     }
-    const next = applySpend(meter, computeCost(tool, args));
+    const next = applySpend(meter, computeCost(tool, args), now, { policy, toolName, keyId });
     saveMeter(meterPath, next);
     return next;
   });
@@ -379,6 +414,8 @@ export interface LocalChargeOptions extends MeterLockOptions {
   now?: Date;
   /** Raw call arguments: the derived price and the approval identity both come from these. */
   args?: Record<string, unknown>;
+  /** Per-key budgets apply only when the caller names the key. */
+  keyId?: string;
 }
 
 /**
@@ -398,9 +435,10 @@ export function localCharge(
     meterPath,
     () => {
       const meter = loadMeter(meterPath);
-      const decision = decide(policy, meter, toolName, now, options.args ?? {});
+      const args = options.args ?? {};
+      const decision = decide(policy, meter, toolName, now, args, { keyId: options.keyId });
       if (!decision.allow) return { decision, meter };
-      const next = applySpend(meter, decision.costUsd, now);
+      const next = applySpend(meter, decision.costUsd, now, { policy, toolName, keyId: options.keyId });
       saveMeter(meterPath, next);
       return { decision, meter: next };
     },
@@ -412,8 +450,9 @@ export function localCharge(
  * Undo a `localCharge`/`localCommit` for a call that failed after being charged.
  *
  * Lock-held like `localCommit`, floored at $0 so a refund can never write a negative
- * `spentUsd`, and a no-op when the meter row belongs to another day — refunding then would
- * corrupt the new day's spend. Best-effort by contract: an unknown tool or an unwritable
+ * `spentUsd`. The all/day counter is still a no-op when the meter row belongs to another
+ * day — refunding then would corrupt the new day's spend — but a month window in the same
+ * UTC month is decremented. Best-effort by contract: an unknown tool or an unwritable
  * meter leaves the charge in place rather than throwing, so a refund can never mask the
  * handler's original error.
  */
@@ -423,6 +462,7 @@ export function localRefund(
   toolName: string,
   now = new Date(),
   args: Record<string, unknown> = {},
+  keyId?: string,
 ): Meter {
   // Advisory only: the gate ignores it. On a refund failure the meter file is what matters,
   // and it is left exactly as it was charged.
@@ -434,12 +474,10 @@ export function localRefund(
       const resolved = resolveToolPolicy(policy, toolName);
       if (!resolved) return meter;
       const tool = resolved.tool;
-      if (meter.day !== utcDay(now)) return meter;
       const costUsd = computeCost(tool, args);
-      const refunded: Meter = {
-        day: meter.day,
-        spentUsd: Math.max(0, Math.round((meter.spentUsd - costUsd) * 1e6) / 1e6),
-      };
+      const refunded = releaseSpend(meter, costUsd, now, { policy, toolName, keyId });
+      // A different UTC day still protects the day counter. A month window in the same month moves.
+      if (!refunded) return meter;
       saveMeter(meterPath, refunded);
       return refunded;
     });

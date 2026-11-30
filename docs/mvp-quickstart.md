@@ -85,7 +85,7 @@ Omit `CAPGATE_API_URL` only for the local path (Path B). Restart the MCP server 
 
 In a Cursor chat with **capgate** tools enabled:
 
-1. **`capgate_status`** — confirms kill switch, daily cap ($5 default), and spend so far from the control plane.
+1. **`capgate_status`** — confirms kill switch, budgets, and spend so far. `dailySpendCapUsd` in `policy.example.yaml` is the global day cap; `budgets` adds a monthly cap and a per-tool cap. The tightest remaining headroom binds.
 2. **`capgate_demo_search`** — low risk; should **allow** and charge **$0.01** against the daily meter.
 3. **`capgate_demo_refund`** — spend risk; returns immediately with `pending_approval`, an approval id, and a url ending `/?approval=<id>`. Approve it in the **capgate-cloud dashboard**, then call **`capgate_approval_status`** with that id to finish the refund. `CAPGATE_BLOCK_ON_APPROVAL=1` keeps the old blocking poll and is discouraged.
 4. **`capgate_dogfood_ping`** — non-demo stub (registered in OSS `src/index.ts`). In the dashboard **Tool policies**, add `capgate_dogfood_ping` with risk **low** and cost **0.005** USD, then call it from Cursor with an optional `message`. It should **allow** without approval and charge against the daily meter.
