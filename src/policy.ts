@@ -32,6 +32,11 @@ export interface ToolPolicy {
   cost?: CostSpec;
   /** The tool promises token usage; a silent run is audited as `usage_missing`. */
   tokenMetered?: boolean;
+  /**
+   * When `CAPGATE_OFFLINE=POLICY` and the control plane is unreachable, a `low` risk tool
+   * may run on the local YAML. Ignored for spend, send, delete, and pii.
+   */
+  offlineSafe?: boolean;
 }
 
 /** A full-string glob. `*` is the only wildcard; the pattern is never compiled. */
@@ -477,6 +482,9 @@ export function closestToolNames(policy: Policy, name: string, limit = 5): strin
 /** Validate one tool entry at policy load: spec shape and the `costUsd === minimum` invariant. */
 export function validateToolPolicy(name: string, tool: ToolPolicy): void {
   if (tool === null || typeof tool !== "object") throw new Error(`tool ${name} must be an object`);
+  if (tool.offlineSafe !== undefined && typeof tool.offlineSafe !== "boolean") {
+    throw new Error(`tool ${name} offlineSafe must be a boolean`);
+  }
   if (tool.tokenMetered !== undefined && typeof tool.tokenMetered !== "boolean") {
     throw new Error(`tool ${name} tokenMetered must be a boolean`);
   }

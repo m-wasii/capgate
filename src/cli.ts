@@ -13,6 +13,8 @@ const DEFAULT_DAILY_CAP_USD = 5;
 const USAGE = `capgate <command>
 
 Commands:
+  doctor
+      Check Node, control-plane reachability, auth, policy, meter, and the resolved mode.
   wrap [--print-policy] [--label <label>] -- <command> [args...]
       Run a transparent Capgate proxy in front of an upstream MCP server over stdio.
         --print-policy   print a YAML policy for every discovered tool, then exit
@@ -46,6 +48,16 @@ async function printPolicy(argv: string[]): Promise<void> {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  if (argv[0] === "doctor") {
+    const { runDoctor } = await import("./doctor.js");
+    const report = await runDoctor({
+      env: process.env,
+      nodeVersion: process.versions.node,
+      stdout: (line) => process.stdout.write(`${line}\n`),
+    });
+    process.exitCode = report.code;
+    return;
+  }
   if (argv[0] !== "wrap") {
     process.stderr.write(USAGE);
     if (argv.length !== 0 && argv[0] !== "--help" && argv[0] !== "-h") process.exitCode = 1;

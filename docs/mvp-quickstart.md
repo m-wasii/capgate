@@ -19,6 +19,22 @@ Every cloud request sends `x-capgate-client-version`, `x-capgate-api: 1`, and `x
 | older than 0.1.0 | 1 | Rejected. The agent sees `upgrade capgate-mcp to ≥0.1.0`. |
 | newer than the server `maxClientVersion` | 1 | Rejected. The error names the accepted range. |
 
+## Fail-closed behavior
+
+With `CAPGATE_API_URL` set, a control-plane failure does not run the tool and does not charge it. `npm run doctor` (or `capgate doctor`) prints `verdict: healthy`, `verdict: misconfigured` (exit 2), or `verdict: unreachable` (exit 3), plus a `Fix:` line for each problem.
+
+| Situation | Tool runs | Charged | Agent sees |
+| --- | --- | --- | --- |
+| cloud unreachable | no | no | `control_plane_unreachable` |
+| 401 | no | no | `unauthorized: check CAPGATE_API_KEY` |
+| 429 | no | no | `rate_limited` |
+| 5xx | no | no | `control_plane_unreachable` |
+| kill switch | no | no | `capgate blocked: killed` |
+| cap | no | no | `capgate blocked: cap` |
+| unknown tool | no | no | `capgate blocked: unknown_tool` |
+
+`CAPGATE_OFFLINE=POLICY` reuses the local YAML only when the control plane is unreachable (network, timeout, or 5xx) and the tool is `offlineSafe: true` with risk `low`. The local meter is charged, stderr warns, and `capgate_status` reports `"mode":"offline-policy"`. Spend, send, delete, and pii never run. 401, 429, kill switch, cap, and unknown tool stay fail-closed.
+
 ---
 
 ## 0. Clone and build (both paths)
