@@ -25,6 +25,7 @@
     "test": "npm run build && node --test \"dist/*.test.js\"",
     "self-check": "npm run build && node scripts/self-check.mjs",
     "verify": "npm test && node scripts/self-check.mjs",
+    "doctor": "npm run build && node dist/cli.js doctor",
     "start": "npm run build && node dist/index.js"
   },
   "dependencies": {

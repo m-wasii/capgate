@@ -13,8 +13,9 @@ import {
   sleep,
   type ApprovalRecord,
 } from "./client.js";
+import { isCapgateError } from "./errors.js";
 import { loadPolicy, localCharge, localCommit, localRefund } from "./local.js";
-import { USAGE_META_KEY, type Decision, type Usage } from "./policy.js";
+import { USAGE_META_KEY, type Decision, type ToolPolicy, type Usage } from "./policy.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -285,6 +286,40 @@ export interface GateOptions {
   tokenMetered?: boolean;
 }
 
+function offlineEligible(tool: ToolPolicy | undefined): boolean {
+  return tool?.offlineSafe === true && tool.risk === "low";
+}
+
+/**
+ * Local YAML fallback. The original unreachable error is rethrown unless this tool is
+ * explicitly offlineSafe and low risk — spend, send, delete, and pii never run here.
+ */
+async function runOffline<T>(
+  toolName: string,
+  args: Record<string, unknown>,
+  run: () => T | Promise<T>,
+  cause: unknown,
+): Promise<T> {
+  const { policyPath, meterPath } = gatePaths();
+  const policy = loadPolicy(policyPath);
+  if (!offlineEligible(policy.tools[toolName])) throw cause;
+  console.error(
+    `[capgate] WARNING: CAPGATE_OFFLINE=POLICY — control plane unreachable. Running "${toolName}" from the local YAML policy because it is offlineSafe. spend, send, delete, and pii never run in this mode.`,
+  );
+  const { decision } = localCharge(policy, meterPath, toolName, { args });
+  if (!decision.allow) throw new Error(blockedMessage(decision, toolName));
+  try {
+    return await run();
+  } catch (e) {
+    try {
+      localRefund(policy, meterPath, toolName, new Date(), args);
+    } catch {
+      // Best effort: leave the local charge in place rather than mask the handler failure.
+    }
+    throw e;
+  }
+}
+
 /** Decide + authorize, run, then settle (or release on throw). Unregistered names fail with unknown_tool. */
 export async function gatedRun<T>(
   toolName: string,
@@ -298,7 +333,16 @@ export async function gatedRun<T>(
     // One key for the whole logical call, so an approval wait or a transport retry replays
     // rather than charging twice.
     const idempotencyKey = newIdempotencyKey();
-    const decision = await cloudDecide(apiUrl, apiKey, toolName, args);
+    let decision: Decision & { approvalId?: string };
+    try {
+      decision = await cloudDecide(apiUrl, apiKey, toolName, args);
+    } catch (e) {
+      // 401, 429, kill, cap, and unknown_tool are answers. Only a dead control plane can fall back.
+      if (process.env.CAPGATE_OFFLINE === "POLICY" && isCapgateError(e) && e.code === "control_plane_unreachable") {
+        return runOffline(toolName, args, run, e);
+      }
+      throw e;
+    }
     if (decision.allow) {
       return runAfterAuthorize(apiUrl, apiKey, toolName, args, undefined, idempotencyKey, run, options);
     }

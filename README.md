@@ -63,6 +63,7 @@ npm start
 | `CAPGATE_APPROVAL_GRACE_MS` | How long a cloud `needs_approval` call keeps polling before it returns `{status:"pending_approval", approvalId, expiresAt, url}`. Default `0` (return immediately). Clamped to `0..30000`. |
 | `CAPGATE_BLOCK_ON_APPROVAL` | **`1` is discouraged.** Keeps the legacy blocking poll (up to `CAPGATE_APPROVAL_TIMEOUT_MS`, default 120s) instead of returning an approval id. |
 | `CAPGATE_DASHBOARD_URL` | Origin for the pending approval link (`/?approval=<id>`). Defaults to `CAPGATE_API_URL`. Opening that link is the dashboard's job. |
+| `CAPGATE_OFFLINE` | Unset fails closed when the control plane is unreachable. `POLICY` runs local YAML only for tools marked `offlineSafe: true` with risk `low`. |
 
 #### Who can use a `cg_…` key? (hosted path)
 
@@ -133,6 +134,22 @@ The client speaks API generation **1** (`x-capgate-api: 1`) and sends its packag
 | 0.1.0 | 1 | Supported. |
 | older than 0.1.0 | 1 | Rejected. The agent sees `upgrade capgate-mcp to ≥0.1.0`. |
 | newer than the server `maxClientVersion` | 1 | Rejected. The error names the accepted range. |
+
+## Fail-closed behavior
+
+With `CAPGATE_API_URL` set, every decision comes from the control plane. If that call does not succeed, the tool does not run and nothing is charged. `capgate doctor` prints one `verdict:` line and the exact `Fix:` for each failure (exit 0 healthy, 2 misconfigured, 3 unreachable).
+
+| Situation | Tool runs | Charged | Agent sees |
+| --- | --- | --- | --- |
+| cloud unreachable | no | no | `control_plane_unreachable` |
+| 401 | no | no | `unauthorized: check CAPGATE_API_KEY` |
+| 429 | no | no | `rate_limited` |
+| 5xx | no | no | `control_plane_unreachable` |
+| kill switch | no | no | `capgate blocked: killed` |
+| cap | no | no | `capgate blocked: cap` |
+| unknown tool | no | no | `capgate blocked: unknown_tool` |
+
+`CAPGATE_OFFLINE=POLICY` is the only exception, and only for cloud unreachable, timeout, or 5xx. A tool with `offlineSafe: true` and risk `low` then runs against the local YAML and is charged on the local meter. stderr prints a warning, and `capgate_status` includes `"mode":"offline-policy"`. Spend, send, delete, and pii never run in that mode. 401, 429, kill switch, cap, and unknown tool stay fail-closed.
 
 ## Security
 

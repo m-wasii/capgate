@@ -1,18 +1,9 @@
 #!/usr/bin/env node
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { cloudStatus } from "./client.js";
+import { readCapgateStatus } from "./doctor.js";
 import { registerApprovalStatusTool, registerGatedTool } from "./gate.js";
-import { loadMeter, loadPolicy } from "./local.js";
-
-const apiUrl = process.env.CAPGATE_API_URL?.replace(/\/$/, "");
-const apiKey = process.env.CAPGATE_API_KEY ?? "dev-key";
-const here = dirname(fileURLToPath(import.meta.url));
-const policyPath = process.env.CAPGATE_POLICY ?? join(here, "..", "policy.example.yaml");
-const meterPath = process.env.CAPGATE_METER ?? join(here, "..", ".capgate", "meter.json");
 
 // Transparent proxy mode: `--wrap <command>` hands stdio to the upstream server behind the gate.
 const wrapIndex = process.argv.indexOf("--wrap");
@@ -27,13 +18,8 @@ const server = new McpServer({ name: "capgate", version: "0.1.0" });
 registerApprovalStatusTool(server);
 
 server.tool("capgate_status", "Show Capgate kill switch, daily cap, and spend so far.", {}, async () => {
-  if (apiUrl) {
-    const status = await cloudStatus(apiUrl, apiKey);
-    return { content: [{ type: "text", text: JSON.stringify(status, null, 2) }] };
-  }
-  const policy = loadPolicy(policyPath);
-  const meter = loadMeter(meterPath);
-  return { content: [{ type: "text", text: JSON.stringify({ policy, meter }, null, 2) }] };
+  const status = await readCapgateStatus();
+  return { content: [{ type: "text", text: JSON.stringify(status, null, 2) }] };
 });
 
 registerGatedTool(
