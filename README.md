@@ -155,6 +155,15 @@ With `CAPGATE_API_URL` set, every decision comes from the control plane. If that
 
 Report suspected gate or cap bypasses privately — see [SECURITY.md](SECURITY.md). Do not open a public issue for a vulnerability; that file lists what is in scope and the response targets.
 
+Committed secrets are enforced by CI ([`.github/workflows/security.yml`](.github/workflows/security.yml)).
+
+| Control | Enforcement |
+| --- | --- |
+| gitleaks v8 (`--redact`, `cg_` / `sk_live_` / `whsec_` / `xoxb-` / `re_` rules) | CI on every push and pull request. Fails the job. Path allow-list is `tests/` and `policy.example.yaml` only. |
+| osv-scanner on `package-lock.json` | CI, in addition to `npm audit` in `ci.yml`. Fails the job. No ignore list. |
+| Semgrep OSS `p/security-audit` + `p/secrets` | CI, changed files only. Non-blocking until the first cleanup. |
+| `.githooks/pre-commit` | Opt-in per clone: `git config core.hooksPath .githooks`. CI is the real gate. |
+
 ## Contributing
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR: one branch per issue (`feat/cap-<n>-<slug>`), DCO sign-off (`git commit -s`), exact `CAP-N: <issue title>` PR titles, and test-first evidence. Community expectations are in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
