@@ -1,0 +1,602 @@
+openapi: 3.1.0
+info:
+  title: Capgate control-plane API
+  version: "1"
+  summary: Authorization lifecycle for gated tool calls.
+  description: |
+    API version `1`. Clients send `x-capgate-api: 1` and `x-capgate-client-version`
+    on every request, plus `x-capgate-request-id`. The server echoes that request id
+    on the response and copies it into error bodies.
+
+    `GET /api/v1/meta` is unauthenticated and is the only place version data lives.
+    `GET /api/health` is a liveness probe and is not part of this contract.
+
+    Authorization lifecycle for a gated call:
+
+    1. `POST /api/v1/authorize` reserves the daily cap and returns `authorizationId`
+       (or an approval requirement). The tool has not run yet.
+    2. The client runs the tool.
+    3. `POST /api/v1/settle` records usage and keeps the charge, or `POST /api/v1/release`
+       refunds the reservation when the tool throws.
+    `POST /api/v1/decide` is a read-only preview. `POST /api/v1/commit` is the legacy
+    one-shot path. `POST /api/v1/approvals` opens a human approval; `GET /api/v1/approvals/{id}`
+    reads it.
+
+    Clients outside `minClientVersion`..`maxClientVersion` receive `client_version_unsupported`
+    with `detail` beginning `upgrade capgate-mcp to ≥`. That is not a generic 400.
+servers:
+  - url: https://capgate.up.railway.app
+    description: Dogfood control plane
+security:
+  - bearerAuth: []
+tags:
+  - name: meta
+  - name: lifecycle
+  - name: approvals
+paths:
+  /api/v1/meta:
+    get:
+      tags: [meta]
+      operationId: getMeta
+      summary: API version and accepted client range
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: Public contract. No secrets.
+          headers:
+            x-capgate-request-id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Meta"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/v1/status:
+    get:
+      tags: [lifecycle]
+      operationId: getStatus
+      summary: Policy and meter visible to this API key
+      parameters:
+        - $ref: "#/components/parameters/ClientVersion"
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: Current policy (secrets stripped) and today's meter.
+          headers:
+            x-capgate-request-id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "400":
+          $ref: "#/components/responses/ClientVersionUnsupported"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/v1/decide:
+    post:
+      tags: [lifecycle]
+      operationId: decide
+      summary: Preview a decision without charging
+      parameters:
+        - $ref: "#/components/parameters/ClientVersion"
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/RequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ToolCall"
+      responses:
+        "200":
+          description: Allow or deny. A deny does not charge the meter.
+          headers:
+            x-capgate-request-id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Decision"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/v1/authorize:
+    post:
+      tags: [lifecycle]
+      operationId: authorize
+      summary: Reserve cap and mint an authorization
+      description: |
+        Charges the daily meter up front. Replay the same `Idempotency-Key` to
+        recover the original authorization instead of charging again. A different
+        tool or args for that key is `409` `idempotency_conflict`.
+      parameters:
+        - $ref: "#/components/parameters/ClientVersion"
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuthorizeRequest"
+      responses:
+        "200":
+          description: Authorization minted, or a denial that did not charge.
+          headers:
+            x-capgate-request-id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthorizeResult"
+        "400":
+          description: |
+            `invalid_request`, `unknown_tool`, `killed`, `cap`, `approval_expired`,
+            `already_consumed`, `client_version_unsupported`, or a related gate refusal.
+          headers:
+            x-capgate-request-id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/IdempotencyConflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/v1/settle:
+    post:
+      tags: [lifecycle]
+      operationId: settle
+      summary: Keep the charge after the tool succeeds
+      description: |
+        Optional `usage` is priced server-side. Replaying a keyed settle returns the
+        recorded settlement. An unkeyed replay is `already_consumed`.
+      parameters:
+        - $ref: "#/components/parameters/ClientVersion"
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SettleRequest"
+      responses:
+        "200":
+          description: Settlement recorded. Body is the refreshed status.
+          headers:
+            x-capgate-request-id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/IdempotencyConflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/v1/release:
+    post:
+      tags: [lifecycle]
+      operationId: release
+      summary: Refund a reservation when the tool throws
+      parameters:
+        - $ref: "#/components/parameters/ClientVersion"
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/RequestId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [authorizationId]
+              properties:
+                authorizationId:
+                  type: string
+      responses:
+        "200":
+          description: Reservation refunded. Body is the refreshed status.
+          headers:
+            x-capgate-request-id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/IdempotencyConflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/v1/commit:
+    post:
+      tags: [lifecycle]
+      operationId: commit
+      summary: Legacy one-shot charge
+      description: Prefer authorize, then settle or release. Commit remains for older integrations.
+      parameters:
+        - $ref: "#/components/parameters/ClientVersion"
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/RequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuthorizeRequest"
+      responses:
+        "200":
+          description: Charge committed. Body is the refreshed status.
+          headers:
+            x-capgate-request-id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+  /api/v1/approvals:
+    post:
+      tags: [approvals]
+      operationId: createApproval
+      summary: Ask a human to approve a tool call
+      parameters:
+        - $ref: "#/components/parameters/ClientVersion"
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/RequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ToolCall"
+      responses:
+        "200":
+          description: Pending approval.
+          headers:
+            x-capgate-request-id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Approval"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          description: Approval rate limit or the global `rate_limited` gate.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+            x-capgate-request-id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/approvals/{id}:
+    get:
+      tags: [approvals]
+      operationId: getApproval
+      summary: Read one approval
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/ClientVersion"
+        - $ref: "#/components/parameters/ApiVersion"
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: Pending approvals include args. Decided approvals are redacted.
+          headers:
+            x-capgate-request-id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Approval"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: Unknown id.
+          headers:
+            x-capgate-request-id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: "Dashboard key sent as `Authorization: Bearer cg_...`. GET /api/v1/meta does not use it."
+  parameters:
+    ClientVersion:
+      name: x-capgate-client-version
+      in: header
+      required: false
+      description: This client's package version. Outside the server range the call fails with `client_version_unsupported`.
+      schema:
+        type: string
+        examples: ["0.1.0"]
+    ApiVersion:
+      name: x-capgate-api
+      in: header
+      required: false
+      description: API generation. This document is generation 1.
+      schema:
+        type: string
+        const: "1"
+    RequestId:
+      name: x-capgate-request-id
+      in: header
+      required: false
+      description: Caller-generated id. Echoed on the response and copied into error bodies.
+      schema:
+        type: string
+        maxLength: 128
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Makes authorize, settle, and release safe to retry. Never logged.
+      schema:
+        type: string
+        maxLength: 255
+  headers:
+    RequestId:
+      description: Echo of `x-capgate-request-id`, or a server-generated id when the client omitted one.
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: |
+        Gate or validation refusal. `error` is one of `invalid_request`, `unknown_tool`,
+        `killed`, `cap`, `approval_expired`, `already_consumed`, `client_version_unsupported`.
+        The `requestId` field matches the echoed header.
+      headers:
+        x-capgate-request-id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Missing or unknown bearer key. `error` is `unauthorized`.
+      headers:
+        x-capgate-request-id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    RateLimited:
+      description: Too many requests. `error` is `rate_limited`. Honor `Retry-After`.
+      headers:
+        Retry-After:
+          schema:
+            type: string
+        x-capgate-request-id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    IdempotencyConflict:
+      description: The key was already used for a different tool or args. `error` is `idempotency_conflict`.
+      headers:
+        x-capgate-request-id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    PayloadTooLarge:
+      description: Body exceeded the limit. `error` is `payload_too_large`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ClientVersionUnsupported:
+      description: Client version or `x-capgate-api` is outside the published range.
+      headers:
+        x-capgate-request-id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: client_version_unsupported
+            detail: upgrade capgate-mcp to ≥0.1.0 (accepted 0.1.0–0.1.0)
+            minClientVersion: "0.1.0"
+            maxClientVersion: "0.1.0"
+            requestId: 4f3a0c1e-2b7d-4e1a-9c5f-0a1b2c3d4e5f
+  schemas:
+    ErrorCode:
+      type: string
+      enum:
+        - invalid_request
+        - rate_limited
+        - already_consumed
+        - approval_expired
+        - unknown_tool
+        - cap
+        - killed
+        - client_version_unsupported
+        - unauthorized
+        - idempotency_conflict
+        - payload_too_large
+        - not_found
+        - approval_required
+        - invalid_approval
+        - args_mismatch
+        - invalid_cost
+        - approval_limit
+        - approval_rate_limited
+        - too_many_approvals
+        - not_pending
+        - justification_required
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorCode"
+        detail:
+          type: string
+          description: Human-readable cause. Version mismatches start with `upgrade capgate-mcp to ≥`.
+        requestId:
+          type: string
+          description: Same value as the `x-capgate-request-id` response header.
+        minClientVersion:
+          type: string
+        maxClientVersion:
+          type: string
+    Meta:
+      type: object
+      additionalProperties: false
+      required: [apiVersion, minClientVersion, maxClientVersion, commit]
+      properties:
+        apiVersion:
+          const: "1"
+        minClientVersion:
+          type: string
+          examples: ["0.1.0"]
+        maxClientVersion:
+          type: string
+          examples: ["0.1.0"]
+        commit:
+          type: string
+          description: Deployed control-plane git SHA, or `unknown` when the process has no commit env.
+    Status:
+      type: object
+      required: [policy, meter]
+      properties:
+        policy:
+          type: object
+          description: Egress policy. Webhook HMAC secrets are omitted.
+        meter:
+          type: object
+          required: [day, spentUsd]
+          properties:
+            day:
+              type: string
+            spentUsd:
+              type: number
+    ToolCall:
+      type: object
+      required: [toolName]
+      properties:
+        toolName:
+          type: string
+          maxLength: 64
+        args:
+          type: object
+          additionalProperties: true
+    AuthorizeRequest:
+      type: object
+      required: [toolName]
+      properties:
+        toolName:
+          type: string
+        args:
+          type: object
+          additionalProperties: true
+        approvalId:
+          type: string
+    Decision:
+      type: object
+      required: [allow]
+      properties:
+        allow:
+          type: boolean
+        costUsd:
+          type: number
+        reason:
+          type: string
+          enum: [killed, unknown_tool, cap, needs_approval, invalid_cost]
+        suggestions:
+          type: array
+          items:
+            type: string
+    AuthorizeResult:
+      type: object
+      properties:
+        authorizationId:
+          type: string
+        policy:
+          type: object
+        meter:
+          type: object
+        allow:
+          type: boolean
+        reason:
+          type: string
+    SettleRequest:
+      type: object
+      properties:
+        authorizationId:
+          type: string
+          description: Required when no Idempotency-Key is sent.
+        usage:
+          type: object
+          additionalProperties: true
+        usageMissing:
+          type: boolean
+    Approval:
+      type: object
+      required: [id, toolName, status]
+      properties:
+        id:
+          type: string
+        toolName:
+          type: string
+        args:
+          description: Present while pending. Redacted after a decision.
+        status:
+          type: string
+          enum: [pending, approved, denied, expired]
+        expiresAt:
+          type: string
+          format: date-time

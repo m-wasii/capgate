@@ -9,6 +9,16 @@ Get from a fresh clone to a **gated tool call** in Cursor—either against a **h
 
 Demo tools in `policy.example.yaml` match the cloud seed policy (`capgate_demo_search` @ $0.01, `capgate_demo_refund` @ $0.05 spend/approval). The MCP server also registers **`capgate_dogfood_ping`** (non-demo); add it in the cloud dashboard before calling it on Path A.
 
+## API compatibility
+
+Every cloud request sends `x-capgate-client-version`, `x-capgate-api: 1`, and `x-capgate-request-id`. The server echoes the request id and includes it in error messages. A mismatch is `client_version_unsupported`, not a raw HTTP 400. Contract: [api/openapi.yaml](api/openapi.yaml). `GET /api/v1/meta` returns the range the deployment accepts.
+
+| Client version | API version | Result |
+| --- | --- | --- |
+| 0.1.0 | 1 | Supported. |
+| older than 0.1.0 | 1 | Rejected. The agent sees `upgrade capgate-mcp to ≥0.1.0`. |
+| newer than the server `maxClientVersion` | 1 | Rejected. The error names the accepted range. |
+
 ---
 
 ## 0. Clone and build (both paths)

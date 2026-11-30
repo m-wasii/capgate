@@ -1,12 +1,21 @@
+import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import type { Decision, Meter, Policy, Usage } from "./policy.js";
 import {
   CapgateError,
+  clientVersionUnsupported,
   isCapgateError,
   mapHttpError,
   networkError,
   parseRetryAfter,
   timeoutError,
 } from "./errors.js";
+
+const require = createRequire(import.meta.url);
+/** This package's version, sent as `x-capgate-client-version` on every cloud call. */
+export const CLIENT_VERSION: string = (require("../package.json") as { version: string }).version;
+/** API generation this client speaks. The server rejects anything else. */
+export const API_VERSION = "1";
 
 export { CapgateError, isCapgateError, type CapgateErrorCode, type CapgateErrorKind } from "./errors.js";
 
@@ -76,6 +85,26 @@ function isAbort(e: unknown): boolean {
   return name === "TimeoutError" || name === "AbortError";
 }
 
+function contractHeaders(): Record<string, string> {
+  return {
+    "x-capgate-client-version": CLIENT_VERSION,
+    "x-capgate-api": API_VERSION,
+    "x-capgate-request-id": randomUUID(),
+  };
+}
+
+async function readErrorBody(res: Response): Promise<Record<string, unknown>> {
+  try {
+    const text = await res.text();
+    if (!text.trim()) return {};
+    const parsed = JSON.parse(text) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+  } catch {
+    // A non-JSON error body still maps from the status code.
+  }
+  return {};
+}
+
 async function requestOnce<T>(
   operation: string,
   url: string,
@@ -89,6 +118,7 @@ async function requestOnce<T>(
       method: options.method ?? "GET",
       headers: {
         authorization: `Bearer ${apiKey}`,
+        ...contractHeaders(),
         ...(options.body === undefined ? {} : { "content-type": "application/json" }),
         ...(options.idempotencyKey === undefined
           ? {}
@@ -103,7 +133,12 @@ async function requestOnce<T>(
   }
 
   if (!res.ok) {
-    throw mapHttpError(operation, res.status, parseRetryAfter(res.headers.get("retry-after")));
+    const requestId = res.headers.get("x-capgate-request-id");
+    const body = await readErrorBody(res);
+    if (body.error === "client_version_unsupported") {
+      throw clientVersionUnsupported(res.status, body, requestId);
+    }
+    throw mapHttpError(operation, res.status, parseRetryAfter(res.headers.get("retry-after")), requestId);
   }
 
   try {
