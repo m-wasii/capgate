@@ -11,6 +11,8 @@ By participating you agree to the [Code of Conduct](CODE_OF_CONDUCT.md). For sec
 
 Requires **Node 20 or newer** (CI pins 22 from `.nvmrc`) and npm.
 
+Local secret hook is opt-in per clone: `git config core.hooksPath .githooks`. CI is the real gate.
+
 ### Windows (PowerShell)
 
 ```powershell

@@ -1,0 +1,96 @@
+name: security
+
+# Committed-secret and dependency gate. GitHub secret scanning is not this
+# check. Semgrep is non-blocking on the first run: findings warn and the step
+# exits 0. Make it blocking by exiting with the semgrep status after the first
+# cleanup. Do not use continue-on-error.
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: gitleaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz"
+          sha="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          curl -sSfL "$url" -o /tmp/gitleaks.tar.gz
+          echo "${sha}  /tmp/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+          gitleaks detect --source . --config .gitleaks.toml --redact=100 --no-banner --verbose
+
+      - name: osv-scanner
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64"
+          sha="fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
+          curl -sSfL "$url" -o /tmp/osv-scanner
+          echo "${sha}  /tmp/osv-scanner" | sha256sum -c -
+          sudo install -m 0755 /tmp/osv-scanner /usr/local/bin/osv-scanner
+          osv-scanner --version
+          osv-scanner scan source -L package-lock.json
+
+      - name: semgrep
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --no-tags origin "${{ github.base_ref }}"
+            BASE="$(git merge-base HEAD "origin/${{ github.base_ref }}")"
+          else
+            BASE="${{ github.event.before }}"
+            if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+              BASE="$(git rev-parse HEAD~1)"
+            fi
+          fi
+          echo "semgrep baseline ${BASE}"
+          if ! python3 -m venv /tmp/semgrep-venv; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq python3-venv
+            python3 -m venv /tmp/semgrep-venv
+          fi
+          /tmp/semgrep-venv/bin/pip install --disable-pip-version-check "semgrep==1.187.0"
+          set +e
+          /tmp/semgrep-venv/bin/semgrep scan \
+            --config p/security-audit \
+            --config p/secrets \
+            --metrics=off \
+            --error \
+            --baseline-commit "$BASE" \
+            .
+          status=$?
+          set -e
+          {
+            echo "### Semgrep (non-blocking on the first run)"
+            echo ""
+            echo "Baseline \`$BASE\`. Semgrep exit ${status}."
+            echo ""
+            echo "Findings do not fail this job yet. After the first cleanup, make this step blocking by exiting with the semgrep status instead of 0. Do not use continue-on-error."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -eq 1 ]; then
+            echo "::warning title=Semgrep non-blocking (CAP-97)::Semgrep reported findings (exit 1). The first run stays green. Exit with that status after the cleanup to make the step blocking."
+            exit 0
+          fi
+          if [ "$status" -ne 0 ]; then
+            echo "::error::semgrep failed to run (exit ${status}). This is not a finding, so the step fails."
+            exit "$status"
+          fi

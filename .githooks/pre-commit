@@ -1,0 +1,26 @@
+#!/bin/sh
+# Opt-in per clone: git config core.hooksPath .githooks
+# CI (.github/workflows/security.yml) is the real gate.
+
+if command -v gitleaks >/dev/null 2>&1; then
+  exec gitleaks protect --staged --redact=100 --config .gitleaks.toml --no-banner --verbose
+fi
+
+fail=0
+paths=$(git diff --cached --name-only --diff-filter=ACMR)
+for path in $paths; do
+  case "$path" in
+    *.env|*.env.*)
+      echo "pre-commit: refusing staged env file: $path" >&2
+      fail=1
+      ;;
+  esac
+done
+
+diff=$(git diff --cached --unified=0 -- . ':(exclude)tests' ':(exclude)policy.example.yaml')
+if printf '%s\n' "$diff" | grep -E 'cg_[A-Za-z0-9_-]{20,}' >/dev/null 2>&1; then
+  echo "pre-commit: staged diff matches a cg_ token (gitleaks is not installed)" >&2
+  fail=1
+fi
+
+exit "$fail"

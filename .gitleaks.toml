@@ -1,0 +1,44 @@
+title = "capgate"
+
+[extend]
+useDefault = true
+
+# Prefix rules require a token tail so the pattern text in this file is not a finding.
+# Paths below are the only allow-list. Do not add a regex that allows a rule everywhere.
+
+[[rules]]
+id = "capgate-api-key"
+description = "CapGate API key"
+regex = '''cg_[A-Za-z0-9_-]{20,}'''
+keywords = ["cg_"]
+
+[[rules]]
+id = "stripe-live-secret"
+description = "Stripe live secret key"
+regex = '''sk_live_[A-Za-z0-9]{10,}'''
+keywords = ["sk_live_"]
+
+[[rules]]
+id = "webhook-signing-secret"
+description = "Webhook signing secret"
+regex = '''whsec_[A-Za-z0-9]{16,}'''
+keywords = ["whsec_"]
+
+[[rules]]
+id = "slack-bot-token"
+description = "Slack bot token"
+regex = '''xoxb-[A-Za-z0-9-]{20,}'''
+keywords = ["xoxb-"]
+
+[[rules]]
+id = "re-prefixed-secret"
+description = "re_ prefixed API key"
+regex = '''re_[A-Za-z0-9]{20,}'''
+keywords = ["re_"]
+
+[allowlist]
+description = "Path allow-list only: tests/ and policy.example.yaml."
+paths = [
+  '''(?:^|/)tests/''',
+  '''(?:^|/)policy\.example\.yaml$''',
+]
