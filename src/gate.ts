@@ -14,7 +14,7 @@ import {
   type ApprovalRecord,
 } from "./client.js";
 import { loadPolicy, localCharge, localCommit, localRefund } from "./local.js";
-import { USAGE_META_KEY, type Usage } from "./policy.js";
+import { USAGE_META_KEY, type Decision, type Usage } from "./policy.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -92,6 +92,21 @@ function approvalGraceMs(): number {
   const parsed = Number(raw);
   if (!Number.isFinite(parsed)) return 0;
   return Math.min(30_000, Math.max(0, parsed));
+}
+
+function blockedMessage(decision: Decision, toolName: string): string {
+  if (decision.allow) return "capgate blocked";
+  let message = `capgate blocked: ${decision.reason}`;
+  if (decision.reason === "unknown_tool" && decision.suggestions && decision.suggestions.length > 0) {
+    message += ` — did you mean ${decision.suggestions.join(", ")}?`;
+  }
+  if (decision.reason === "unknown_tool") {
+    const dashboard = process.env.CAPGATE_DASHBOARD_URL?.trim();
+    if (dashboard) {
+      message += ` ${dashboard.replace(/\/$/, "")}/?tool=${encodeURIComponent(toolName)}`;
+    }
+  }
+  return message;
 }
 
 function dashboardUrl(apiUrl: string, approvalId: string): string {
@@ -317,7 +332,7 @@ export async function gatedRun<T>(
       });
       throw new ApprovalPendingError({ approvalId: approval.id, expiresAt, url, toolName, args });
     }
-    throw new Error(`capgate blocked: ${decision.reason}`);
+    throw new Error(blockedMessage(decision, toolName));
   }
 
   const policy = loadPolicy(policyPath);
@@ -327,7 +342,7 @@ export async function gatedRun<T>(
       // localCharge writes nothing for needs_approval; localCommit charges it under the lock.
       localCommit(policy, meterPath, toolName, args);
     } else {
-      throw new Error(`capgate blocked: ${decision.reason}`);
+      throw new Error(blockedMessage(decision, toolName));
     }
   }
   // Charged before the tool runs, so a call that lost the cap race never executed. A failure
