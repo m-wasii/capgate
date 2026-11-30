@@ -4,6 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { readCapgateStatus } from "./doctor.js";
 import { registerApprovalStatusTool, registerGatedTool } from "./gate.js";
+import { budgetReport, type Meter, type Policy } from "./policy.js";
 
 // Transparent proxy mode: `--wrap <command>` hands stdio to the upstream server behind the gate.
 const wrapIndex = process.argv.indexOf("--wrap");
@@ -17,10 +18,25 @@ const server = new McpServer({ name: "capgate", version: "0.1.0" });
 
 registerApprovalStatusTool(server);
 
-server.tool("capgate_status", "Show Capgate kill switch, daily cap, and spend so far.", {}, async () => {
+server.tool("capgate_status", "kill switch, budgets and spend so far", {}, async () => {
   const status = await readCapgateStatus();
-  return { content: [{ type: "text", text: JSON.stringify(status, null, 2) }] };
+  return { content: [{ type: "text", text: JSON.stringify(withBudgets(status), null, 2) }] };
 });
+
+function withBudgets(status: Record<string, unknown>): Record<string, unknown> {
+  if (!isPolicy(status.policy) || !isMeter(status.meter)) return status;
+  return { ...status, budgets: budgetReport(status.policy, status.meter) };
+}
+
+function isPolicy(value: unknown): value is Policy {
+  return typeof value === "object" && value !== null && typeof (value as Policy).dailySpendCapUsd === "number";
+}
+
+function isMeter(value: unknown): value is Meter {
+  if (typeof value !== "object" || value === null) return false;
+  const meter = value as Meter;
+  return typeof meter.day === "string" && typeof meter.spentUsd === "number";
+}
 
 registerGatedTool(
   server,

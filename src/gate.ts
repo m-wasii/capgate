@@ -15,7 +15,7 @@ import {
 } from "./client.js";
 import { isCapgateError } from "./errors.js";
 import { loadPolicy, localCharge, localCommit, localRefund } from "./local.js";
-import { USAGE_META_KEY, type Decision, type ToolPolicy, type Usage } from "./policy.js";
+import { budgetBlockSuffix, USAGE_META_KEY, type Decision, type ToolPolicy, type Usage } from "./policy.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -97,7 +97,7 @@ function approvalGraceMs(): number {
 
 function blockedMessage(decision: Decision, toolName: string): string {
   if (decision.allow) return "capgate blocked";
-  let message = `capgate blocked: ${decision.reason}`;
+  let message = `capgate blocked: ${decision.reason}${budgetBlockSuffix(decision)}`;
   if (decision.reason === "unknown_tool" && decision.suggestions && decision.suggestions.length > 0) {
     message += ` — did you mean ${decision.suggestions.join(", ")}?`;
   }

@@ -49,8 +49,21 @@ export interface PolicyDefaults {
   unknownTool: "deny" | ToolPolicy;
 }
 
+export type BudgetWindow = "day" | "month";
+/** `all`, `tool:<name>`, or `key:<id>`. Unknown prefixes are skipped at decide time. */
+export type BudgetScope = "all" | `tool:${string}` | `key:${string}`;
+
+export interface BudgetSpec {
+  scope: BudgetScope;
+  window: BudgetWindow;
+  capUsd: number;
+}
+
 export interface Policy {
+  /** Sugar for `{ scope: "all", window: "day" }`. Always evaluated, even when `budgets` is set. */
   dailySpendCapUsd: number;
+  /** Extra caps. The applicable budget with the smallest remaining headroom binds. */
+  budgets?: BudgetSpec[];
   killed: boolean;
   tools: Record<string, ToolPolicy>;
   /** Token rate card. Absent means no token can be priced; the action cost is unchanged. */
@@ -239,7 +252,20 @@ export function priceUsage(
 }
 
 export interface Meter {
+  /** Authoritative all/day counter. Cloud and CAP-60 clients send this shape. */
   day: string;
+  spentUsd: number;
+  /**
+   * Other windows. Keys: `month:YYYY-MM`, `tool:<name>|day:YYYY-MM-DD`,
+   * `tool:<name>|month:YYYY-MM`, `key:<id>|day:YYYY-MM-DD`, `key:<id>|month:YYYY-MM`.
+   */
+  windows?: Record<string, number>;
+}
+
+export interface BudgetHit {
+  scope: string;
+  window: BudgetWindow;
+  capUsd: number;
   spentUsd: number;
 }
 
@@ -250,6 +276,9 @@ export type Decision =
       reason: "killed" | "unknown_tool" | "cap" | "needs_approval" | "invalid_cost";
       /** Closest registered names for `unknown_tool`. Omitted when none are close. */
       suggestions?: string[];
+      /** Set when an explicit budget, not the daily-cap sugar alone, is what binds. */
+      budget?: BudgetHit;
+      remainingUsd?: number;
     };
 
 /** A cost that cannot be derived from the args. Always blocks; never charges zero silently. */
@@ -562,10 +591,158 @@ export function utcDay(now = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
 
+export function utcMonth(now = new Date()): string {
+  return now.toISOString().slice(0, 7);
+}
+
+function roundUsd(amount: number): number {
+  return Math.round(amount * 1e6) / 1e6;
+}
+
+function knownBudgetScope(scope: string): scope is BudgetScope {
+  if (scope === "all") return true;
+  if ((scope.startsWith("tool:") || scope.startsWith("key:")) && !scope.includes("|")) {
+    return scope.length > scope.indexOf(":") + 1;
+  }
+  return false;
+}
+
+/** Load-time check. Positive finite cap, known scope prefix, day|month, no duplicate pair. */
+export function validateBudgets(budgets: unknown): asserts budgets is BudgetSpec[] {
+  if (!Array.isArray(budgets)) throw new Error("budgets must be a list");
+  const seen = new Set<string>();
+  for (const budget of budgets) {
+    if (budget === null || typeof budget !== "object" || Array.isArray(budget)) {
+      throw new Error("budget must be an object");
+    }
+    const { scope, window, capUsd } = budget as Partial<BudgetSpec>;
+    if (typeof scope !== "string" || !knownBudgetScope(scope)) {
+      throw new Error(`budget scope ${JSON.stringify(scope)} must be all, tool:<name>, or key:<id>`);
+    }
+    if (window !== "day" && window !== "month") {
+      throw new Error(`budget window ${JSON.stringify(window)} must be day or month`);
+    }
+    if (typeof capUsd !== "number" || !Number.isFinite(capUsd) || capUsd <= 0) {
+      throw new Error("budget capUsd must be a positive finite number");
+    }
+    const pair = `${scope}\0${window}`;
+    if (seen.has(pair)) throw new Error(`duplicate budget ${scope} ${window}`);
+    seen.add(pair);
+  }
+}
+
+/** `undefined` for the all/day counter, which stays on `{ day, spentUsd }`. */
+export function budgetWindowKey(scope: string, window: BudgetWindow, now: Date): string | undefined {
+  if (scope === "all" && window === "day") return undefined;
+  const period = window === "day" ? utcDay(now) : utcMonth(now);
+  if (scope === "all") return `${window}:${period}`;
+  return `${scope}|${window}:${period}`;
+}
+
+function scopeApplies(scope: string, toolName: string, keyId: string | undefined): boolean {
+  if (!knownBudgetScope(scope)) return false;
+  if (scope === "all") return true;
+  if (scope.startsWith("tool:")) return scope.slice(5) === toolName;
+  return keyId !== undefined && scope.slice(4) === keyId;
+}
+
+function windowSpend(meter: Meter, scope: string, window: BudgetWindow, now: Date): number {
+  if (scope === "all" && window === "day") return meter.spentUsd;
+  const key = budgetWindowKey(scope, window, now);
+  if (!key) return 0;
+  return meter.windows?.[key] ?? 0;
+}
+
+const MONTH_KEY = /^(?:.+\|)?month:(\d{4}-\d{2})$/;
+const DAY_KEY = /^.+\|day:(\d{4}-\d{2}-\d{2})$/;
+
+function rollWindows(windows: Record<string, number> | undefined, now: Date): Record<string, number> | undefined {
+  if (!windows) return undefined;
+  const day = utcDay(now);
+  const month = utcMonth(now);
+  const next: Record<string, number> = {};
+  for (const [key, spent] of Object.entries(windows)) {
+    const monthMatch = MONTH_KEY.exec(key);
+    if (monthMatch) {
+      if (monthMatch[1] === month) next[key] = spent;
+      continue;
+    }
+    const dayMatch = DAY_KEY.exec(key);
+    if (dayMatch) {
+      if (dayMatch[1] === day) next[key] = spent;
+      continue;
+    }
+    next[key] = spent;
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+function sameWindows(left: Record<string, number> | undefined, right: Record<string, number> | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right) return !left && !right;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  return keys.every((key) => left[key] === right[key]);
+}
+
 export function rollMeter(meter: Meter, now = new Date()): Meter {
   const day = utcDay(now);
-  if (meter.day !== day) return { day, spentUsd: 0 };
-  return meter;
+  const windows = rollWindows(meter.windows, now);
+  if (meter.day === day && sameWindows(meter.windows, windows)) return meter;
+  const next: Meter = { day, spentUsd: meter.day === day ? meter.spentUsd : 0 };
+  if (windows) next.windows = windows;
+  return next;
+}
+
+interface BudgetCandidate {
+  scope: string;
+  window: BudgetWindow;
+  capUsd: number;
+  spentUsd: number;
+  explicit: boolean;
+}
+
+function bindingBudget(
+  policy: Policy,
+  rolled: Meter,
+  toolName: string,
+  costUsd: number,
+  now: Date,
+  keyId: string | undefined,
+): BudgetCandidate | undefined {
+  const candidates: BudgetCandidate[] = [
+    {
+      scope: "all",
+      window: "day",
+      capUsd: policy.dailySpendCapUsd,
+      spentUsd: rolled.spentUsd,
+      explicit: false,
+    },
+  ];
+  for (const budget of policy.budgets ?? []) {
+    if (!scopeApplies(budget.scope, toolName, keyId)) continue;
+    if (budget.window !== "day" && budget.window !== "month") continue;
+    candidates.push({
+      scope: budget.scope,
+      window: budget.window,
+      capUsd: budget.capUsd,
+      spentUsd: windowSpend(rolled, budget.scope, budget.window, now),
+      explicit: true,
+    });
+  }
+  const exceeded = candidates.filter((candidate) => candidate.spentUsd + costUsd > candidate.capUsd);
+  if (exceeded.length === 0) return undefined;
+  return exceeded.reduce((best, candidate) => {
+    const slack = candidate.capUsd - candidate.spentUsd;
+    const bestSlack = best.capUsd - best.spentUsd;
+    if (slack < bestSlack) return candidate;
+    if (slack > bestSlack) return best;
+    return candidate.explicit && !best.explicit ? candidate : best;
+  });
+}
+
+export interface DecideContext {
+  keyId?: string;
 }
 
 export function decide(
@@ -574,6 +751,7 @@ export function decide(
   toolName: string,
   now = new Date(),
   args: Record<string, unknown> = {},
+  context: DecideContext = {},
 ): Decision {
   if (policy.killed) return { allow: false, reason: "killed" };
   const resolved = resolveToolPolicy(policy, toolName);
@@ -594,12 +772,136 @@ export function decide(
   }
 
   const rolled = rollMeter(meter, now);
-  if (rolled.spentUsd + costUsd > policy.dailySpendCapUsd) return { allow: false, reason: "cap" };
+  const binding = bindingBudget(policy, rolled, toolName, costUsd, now, context.keyId);
+  if (binding) {
+    if (!binding.explicit) return { allow: false, reason: "cap" };
+    return {
+      allow: false,
+      reason: "cap",
+      budget: {
+        scope: binding.scope,
+        window: binding.window,
+        capUsd: binding.capUsd,
+        spentUsd: binding.spentUsd,
+      },
+      remainingUsd: roundUsd(binding.capUsd - binding.spentUsd),
+    };
+  }
   if (tool.risk !== "low") return { allow: false, reason: "needs_approval" };
   return { allow: true, costUsd };
 }
 
-export function applySpend(meter: Meter, costUsd: number, now = new Date()): Meter {
+export interface SpendContext {
+  toolName?: string;
+  keyId?: string;
+  policy?: Policy;
+}
+
+function accrueWindows(
+  existing: Record<string, number> | undefined,
+  costUsd: number,
+  now: Date,
+  context: SpendContext,
+): Record<string, number> | undefined {
+  const budgets = context.policy?.budgets;
+  const toolName = context.toolName;
+  if (!budgets || !toolName) return existing;
+  const next: Record<string, number> = { ...(existing ?? {}) };
+  for (const budget of budgets) {
+    if (!scopeApplies(budget.scope, toolName, context.keyId)) continue;
+    if (budget.window !== "day" && budget.window !== "month") continue;
+    const key = budgetWindowKey(budget.scope, budget.window, now);
+    if (!key) continue;
+    next[key] = roundUsd((next[key] ?? 0) + costUsd);
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+export function applySpend(meter: Meter, costUsd: number, now = new Date(), context: SpendContext = {}): Meter {
   const rolled = rollMeter(meter, now);
-  return { day: rolled.day, spentUsd: Math.round((rolled.spentUsd + costUsd) * 1e6) / 1e6 };
+  const windows = accrueWindows(rolled.windows, costUsd, now, context);
+  const next: Meter = { day: rolled.day, spentUsd: roundUsd(rolled.spentUsd + costUsd) };
+  if (windows) next.windows = windows;
+  return next;
+}
+
+/**
+ * Undo a charge. The all/day counter still refuses to cross a UTC day. A month window
+ * in the same month is decremented anyway, which is the point of a month cap.
+ * Returns undefined when nothing on this meter belongs to the charge.
+ */
+export function releaseSpend(
+  meter: Meter,
+  costUsd: number,
+  now = new Date(),
+  context: SpendContext = {},
+): Meter | undefined {
+  const sameDay = meter.day === utcDay(now);
+  const budgets = context.policy?.budgets;
+  const toolName = context.toolName;
+  const windows = meter.windows ? { ...meter.windows } : undefined;
+  let changedWindows = false;
+  if (windows && budgets && toolName) {
+    for (const budget of budgets) {
+      if (!scopeApplies(budget.scope, toolName, context.keyId)) continue;
+      if (budget.window !== "day" && budget.window !== "month") continue;
+      if (budget.window === "day" && !sameDay) continue;
+      const key = budgetWindowKey(budget.scope, budget.window, now);
+      if (!key || windows[key] === undefined) continue;
+      windows[key] = roundUsd(Math.max(0, windows[key] - costUsd));
+      changedWindows = true;
+    }
+  }
+  if (!sameDay && !changedWindows) return undefined;
+  const next: Meter = {
+    day: meter.day,
+    spentUsd: sameDay ? roundUsd(Math.max(0, meter.spentUsd - costUsd)) : meter.spentUsd,
+  };
+  if (windows && Object.keys(windows).length > 0) next.windows = windows;
+  return next;
+}
+
+/** Appended to `capgate blocked: cap` when an explicit budget binds. Empty for the daily-cap sugar. */
+export function budgetBlockSuffix(decision: Decision): string {
+  if (decision.allow || decision.reason !== "cap" || !decision.budget) return "";
+  const { scope, capUsd, window } = decision.budget;
+  const kind =
+    scope === "all" ? "all" : scope.startsWith("tool:") ? "tool" : scope.startsWith("key:") ? "key" : scope;
+  const amount = Number.isInteger(capUsd) ? String(capUsd) : String(capUsd);
+  return ` (${kind} cap $${amount}/${window})`;
+}
+
+export interface BudgetStatus {
+  scope: string;
+  window: BudgetWindow;
+  capUsd: number;
+  spentUsd: number;
+  remainingUsd: number;
+}
+
+/** Every configured budget plus the daily-cap sugar, with spend so far. */
+export function budgetReport(policy: Policy, meter: Meter, now = new Date()): BudgetStatus[] {
+  const rolled = rollMeter(meter, now);
+  const rows: BudgetStatus[] = [
+    {
+      scope: "all",
+      window: "day",
+      capUsd: policy.dailySpendCapUsd,
+      spentUsd: rolled.spentUsd,
+      remainingUsd: roundUsd(policy.dailySpendCapUsd - rolled.spentUsd),
+    },
+  ];
+  for (const budget of policy.budgets ?? []) {
+    if (!knownBudgetScope(budget.scope)) continue;
+    if (budget.window !== "day" && budget.window !== "month") continue;
+    const spentUsd = windowSpend(rolled, budget.scope, budget.window, now);
+    rows.push({
+      scope: budget.scope,
+      window: budget.window,
+      capUsd: budget.capUsd,
+      spentUsd,
+      remainingUsd: roundUsd(budget.capUsd - spentUsd),
+    });
+  }
+  return rows;
 }
