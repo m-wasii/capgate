@@ -124,6 +124,16 @@ On the hosted path, [`gatedRun`](./src/gate.ts) calls **`POST /api/v1/authorize`
 
 `POST /api/v1/commit` remains for legacy integrations; the bundled MCP server uses authorize → run → settle/release.
 
+## API compatibility
+
+The client speaks API generation **1** (`x-capgate-api: 1`) and sends its package version as `x-capgate-client-version` plus `x-capgate-request-id` on every cloud call. `GET /api/v1/meta` (no auth) publishes `apiVersion`, `minClientVersion`, `maxClientVersion`, and `commit`. A client outside that range fails with `client_version_unsupported` and the text `upgrade capgate-mcp to ≥0.1.0` — the accepted range is in the same message, and the echoed request id is included. Full contract: [docs/api/openapi.yaml](docs/api/openapi.yaml).
+
+| Client version | API version | Result |
+| --- | --- | --- |
+| 0.1.0 | 1 | Supported. |
+| older than 0.1.0 | 1 | Rejected. The agent sees `upgrade capgate-mcp to ≥0.1.0`. |
+| newer than the server `maxClientVersion` | 1 | Rejected. The error names the accepted range. |
+
 ## Security
 
 Report suspected gate or cap bypasses privately — see [SECURITY.md](SECURITY.md). Do not open a public issue for a vulnerability; that file lists what is in scope and the response targets.

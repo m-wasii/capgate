@@ -11,7 +11,8 @@ export type CapgateErrorCode =
   | "rate_limited"
   | "unauthorized"
   | "invalid_request"
-  | "idempotency_conflict";
+  | "idempotency_conflict"
+  | "client_version_unsupported";
 
 export interface CapgateErrorOptions {
   kind: CapgateErrorKind;
@@ -62,10 +63,49 @@ export function parseRetryAfter(header: string | null, now = Date.now()): number
   return Math.min(Math.max(0, value), MAX_RETRY_AFTER_SEC);
 }
 
+/** Append the echoed request id so a support report can be matched to a server log. */
+export function annotateRequestId(message: string, requestId?: string | null): string {
+  if (!requestId || message.includes(requestId)) return message;
+  return `${message} (request-id: ${requestId})`;
+}
+
+export interface VersionMismatchBody {
+  detail?: unknown;
+  minClientVersion?: unknown;
+  maxClientVersion?: unknown;
+  requestId?: unknown;
+}
+
+/**
+ * A stale or too-new client must see the accepted range, not `status 400`.
+ * The server's `detail` is used when it already names the upgrade.
+ */
+export function clientVersionUnsupported(
+  status: number,
+  body: VersionMismatchBody,
+  requestId?: string | null,
+): CapgateError {
+  const min = typeof body.minClientVersion === "string" && body.minClientVersion ? body.minClientVersion : "unknown";
+  const max = typeof body.maxClientVersion === "string" && body.maxClientVersion ? body.maxClientVersion : min;
+  const fallback = `upgrade capgate-mcp to ≥${min} (accepted ${min}–${max})`;
+  const detail =
+    typeof body.detail === "string" && body.detail.includes("upgrade capgate-mcp") ? body.detail : fallback;
+  const id =
+    requestId || (typeof body.requestId === "string" && body.requestId ? body.requestId : null);
+  return new CapgateError({
+    kind: "http",
+    code: "client_version_unsupported",
+    status,
+    retryable: false,
+    message: annotateRequestId(detail, id),
+  });
+}
+
 export function mapHttpError(
   operation: string,
   status: number,
   retryAfterSec?: number,
+  requestId?: string | null,
 ): CapgateError {
   if (status === 429) {
     const hint =
@@ -76,7 +116,7 @@ export function mapHttpError(
       status,
       retryAfterSec,
       retryable: true,
-      message: `${operation} 429 rate_limited: ${hint}`,
+      message: annotateRequestId(`${operation} 429 rate_limited: ${hint}`, requestId),
     });
   }
 
@@ -86,7 +126,7 @@ export function mapHttpError(
       code: "unauthorized",
       status,
       retryable: false,
-      message: `${operation} ${status} unauthorized: check CAPGATE_API_KEY`,
+      message: annotateRequestId(`${operation} ${status} unauthorized: check CAPGATE_API_KEY`, requestId),
     });
   }
 
@@ -96,7 +136,7 @@ export function mapHttpError(
       code: "control_plane_unreachable",
       status,
       retryable: true,
-      message: `${operation} ${status}`,
+      message: annotateRequestId(`${operation} ${status}`, requestId),
     });
   }
 
@@ -108,7 +148,10 @@ export function mapHttpError(
       code: "idempotency_conflict",
       status,
       retryable: false,
-      message: `${operation} 409 idempotency_conflict: the Idempotency-Key was already used for different tool or args`,
+      message: annotateRequestId(
+        `${operation} 409 idempotency_conflict: the Idempotency-Key was already used for different tool or args`,
+        requestId,
+      ),
     });
   }
 
@@ -117,7 +160,7 @@ export function mapHttpError(
     code: "invalid_request",
     status,
     retryable: false,
-    message: `${operation} ${status}`,
+    message: annotateRequestId(`${operation} ${status}`, requestId),
   });
 }
 
