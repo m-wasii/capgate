@@ -5,10 +5,10 @@
 - Treat TDD as the default for every change even when the user forgets to say so: capture the failing run first, then implement, then report both commands.
 - Wants the thinking done up front — current standards/practices research and ADRs finished in advance — so writer agents spend their context only on implementation.
 - Wants an explicit, persistent list of work only the human can do (accounts, billing, legal, domains, platform upgrades), kept separate from agent work.
-- Before a wave, wants the plan to state what must merge first, which writers run concurrently, and what would break. The user starts one coordinator agent, which launches the concurrent writer subagents.
+- Before a wave, wants the plan to state what must merge first, which writers run concurrently, and what would break. Hand over one coordinator prompt that already contains each writer's prompt; that coordinator only launches the subagents.
 - TypeScript MCP server plus Next.js cloud is the settled stack; Rust was considered and rejected on server cost/install ergonomics, so do not re-open it.
 - After merging, delete the branch, remove the worktree, free the dev port, and leave both primary checkouts clean. Merge leftovers and delete finished branches before the next wave.
-- Do not persist or restore dashboard scroll position; keep the user where they are.
+- Each source file must fulfil one purpose. A file whose job needs the word "and", or a thousand-line mix of jobs, gets split before the next feature. The standard is the global `single-purpose-files.mdc` rule.
 - Never use cloud agents: delegated work runs as Cursor subagents over SSH to `murtaza-desktop`, nothing else; Cursor cannot mix API models and packaged models in one chat, so a Grok wave is a fresh chat and subagents launch only on `inherit` or `deepseek-flash`.
 - Verify a name (npm, GitHub, domain) before proposing or applying a rename, and keep the product name consistent across Linear, repos and PR titles.
 - Independently verify a subagent's claim — the diff, the CI checks, the failing run — before merging, marking an issue Done, or recording it in memory; never trust a self-reported "done" or "no high-signal memory updates".
