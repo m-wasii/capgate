@@ -6,6 +6,10 @@ Agent spend + approval gate as an MCP server. Apache-2.0.
 
 Hosted control plane lives in the private sibling repo `capgate-cloud`.
 
+![Slack: CapGate approved capgate_demo_refund](docs/assets/demo-local.gif)
+
+Hosted Slack take. Approve on the CapGate message replaced the buttons with “Approved capgate_demo_refund”. The refund then completed and the meter moved to $0.05.
+
 ## Quickstart
 
 **[docs/mvp-quickstart.md](docs/mvp-quickstart.md)** — clone → Railway control plane (or local YAML) → Cursor MCP → first gated call.

@@ -35,7 +35,9 @@ jobs:
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
           gitleaks version
-          gitleaks detect --source . --config .gitleaks.toml --redact=100 --no-banner --verbose
+          # fetch-depth 0 downloads every branch. Scan this branch only, or
+          # another PR's commit fails the check.
+          gitleaks detect --source . --config .gitleaks.toml --redact=100 --no-banner --verbose --log-opts=HEAD
 
       - name: osv-scanner
         shell: bash
