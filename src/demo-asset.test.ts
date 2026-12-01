@@ -90,7 +90,49 @@ test("stitch helper rejects a plan whose GIF would be uncapped", () => {
   assert.doesNotThrow(() =>
     reviewStitchPlan({
       gifMaxBytes: 5 * 1024 * 1024,
-      frames: recordedSteps.map((caption) => ({ caption })),
+      frames: recordedSteps.map((caption, index) => ({
+        caption,
+        path: `capture/frame-${index}.png`,
+      })),
+      recordedSteps,
+    }),
+  );
+});
+
+test("stitch helper accepts only image files captured outside ffmpeg", () => {
+  const recordedSteps = ["pending_approval", "charged"];
+  const gifMaxBytes = 5 * 1024 * 1024;
+
+  assert.throws(
+    () =>
+      reviewStitchPlan({
+        gifMaxBytes,
+        frames: [
+          {
+            caption: "pending_approval",
+            source: "lavfi",
+            input: "color=c=0x0f172a:s=960x540:d=1",
+          },
+        ],
+        recordedSteps,
+      }),
+    (err: unknown) => err instanceof Error && /solid-color lavfi|color source/.test(err.message),
+  );
+
+  assert.throws(
+    () =>
+      reviewStitchPlan({
+        gifMaxBytes,
+        frames: [{ caption: "pending_approval" }],
+        recordedSteps,
+      }),
+    (err: unknown) => err instanceof Error && /image file/.test(err.message),
+  );
+
+  assert.doesNotThrow(() =>
+    reviewStitchPlan({
+      gifMaxBytes,
+      frames: [{ caption: "pending_approval", path: "capture/pending-approval.png" }],
       recordedSteps,
     }),
   );

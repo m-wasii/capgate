@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -96,6 +96,22 @@ export function runDemoScenario(input) {
   return job;
 }
 
+function frameSourceBlob(frame) {
+  return [frame?.source, frame?.input, frame?.filter, frame?.lavfi]
+    .filter((part) => typeof part === "string")
+    .join("\n");
+}
+
+function isSolidColorLavfi(frame) {
+  const blob = frameSourceBlob(frame);
+  return /\blavfi\b/i.test(blob) || /color\s*=\s*c\s*=/i.test(blob) || /\bdrawtext\b/i.test(blob);
+}
+
+function isExternalImage(frame) {
+  const file = frame?.path;
+  return typeof file === "string" && /\.(png|jpe?g|webp)$/i.test(file);
+}
+
 export function reviewStitchPlan(plan) {
   const max = plan?.gifMaxBytes;
   if (typeof max !== "number" || !Number.isFinite(max) || max <= 0 || max > GIF_CAP_BYTES) {
@@ -104,9 +120,17 @@ export function reviewStitchPlan(plan) {
     );
   }
   const recorded = new Set(plan.recordedSteps ?? []);
-  for (const frame of plan.frames ?? []) {
+  const frames = plan.frames ?? [];
+  if (frames.length === 0) throw new Error("capture plan has no frames");
+  for (const frame of frames) {
     if (!recorded.has(frame.caption)) {
       throw new Error(`caption ${JSON.stringify(frame.caption)} was not recorded by the scenario`);
+    }
+    if (isSolidColorLavfi(frame)) {
+      throw new Error("solid-color lavfi source is not a product capture");
+    }
+    if (!isExternalImage(frame)) {
+      throw new Error("frame must be an image file produced outside ffmpeg's color source");
     }
   }
   return plan;
@@ -140,73 +164,46 @@ function ffmpeg(args) {
   }
 }
 
-function filterPath(path) {
-  return path.replaceAll("\\", "/").replaceAll(":", "\\:");
-}
-
-function fontFile() {
-  const candidates = [
-    "C:/Windows/Fonts/segoeui.ttf",
-    "C:/Windows/Fonts/arial.ttf",
-    "C:/Windows/Fonts/calibri.ttf",
-  ];
-  for (const candidate of candidates) {
-    try {
-      statSync(candidate);
-      return candidate;
-    } catch {
-      // try the next installed face
-    }
+function loadCapturedFrames(shotDir) {
+  const manifestPath = join(shotDir, "frames.json");
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  } catch {
+    throw new Error(`CAPGATE_DEMO_FRAMES has no frames.json of dashboard screenshots (${manifestPath})`);
   }
-  throw new Error("no Windows font found for frame captions");
-}
-
-function frameLines(row) {
-  return [row.step, row.tool, row.detail, `spentUsd ${row.spentUsd}`].join("\n");
-}
-
-function renderFrames(rows, frameDir, font) {
-  rows.forEach((row, index) => {
-    const textPath = join(frameDir, `frame-${String(index).padStart(2, "0")}.txt`);
-    const pngPath = join(frameDir, `frame-${String(index).padStart(2, "0")}.png`);
-    writeFileSync(textPath, frameLines(row));
-    const filter = [
-      `drawtext=fontfile='${filterPath(font)}'`,
-      `textfile='${filterPath(textPath)}'`,
-      "fontsize=32",
-      "fontcolor=white",
-      "line_spacing=16",
-      "x=64",
-      "y=72",
-    ].join(":");
-    ffmpeg([
-      "-f",
-      "lavfi",
-      "-i",
-      "color=c=0x0f172a:s=960x540:d=1",
-      "-vf",
-      filter,
-      "-frames:v",
-      "1",
-      pngPath,
-    ]);
+  if (!Array.isArray(manifest) || manifest.length === 0) {
+    throw new Error("frames.json must list the captured dashboard screenshots");
+  }
+  return manifest.map((row, index) => {
+    if (!row || typeof row.file !== "string" || typeof row.caption !== "string") {
+      throw new Error(`frames.json entry ${index} needs file and caption`);
+    }
+    const path = join(shotDir, row.file);
+    statSync(path);
+    return { caption: row.caption, path };
   });
 }
 
-function stitch(frameDir, outputs) {
+function stitch(frames, workDir, outputs) {
+  const frameDir = join(workDir, "frames");
+  mkdirSync(frameDir, { recursive: true });
+  frames.forEach((frame, index) => {
+    copyFileSync(frame.path, join(frameDir, `frame-${String(index).padStart(2, "0")}.png`));
+  });
   const input = join(frameDir, "frame-%02d.png");
   ffmpeg([
     "-framerate",
-    "0.5",
+    "0.25",
     "-i",
     input,
     "-vf",
-    "scale=960:540:flags=lanczos,palettegen=max_colors=32",
+    "scale=960:540:flags=lanczos,palettegen=max_colors=128",
     join(frameDir, "palette.png"),
   ]);
   ffmpeg([
     "-framerate",
-    "0.5",
+    "0.25",
     "-i",
     input,
     "-i",
@@ -219,7 +216,7 @@ function stitch(frameDir, outputs) {
   ]);
   ffmpeg([
     "-framerate",
-    "0.5",
+    "0.25",
     "-i",
     input,
     "-c:v",
@@ -230,11 +227,16 @@ function stitch(frameDir, outputs) {
     "+faststart",
     outputs.mp4,
   ]);
-  copyFileSync(join(frameDir, "frame-00.png"), outputs.poster);
+  ffmpeg(["-i", join(frameDir, "frame-00.png"), "-vf", "scale=960:540:flags=lanczos", "-frames:v", "1", outputs.poster]);
 }
 
 async function capture() {
   requireFfmpeg();
+  const shotDir = process.env.CAPGATE_DEMO_FRAMES;
+  if (!shotDir) {
+    console.error("CAPGATE_DEMO_FRAMES must be a directory of dashboard screenshots. Refusing to draw slides.");
+    process.exit(1);
+  }
   const dir = mkdtempSync(join(tmpdir(), "capgate-demo-asset-"));
   try {
     const approve = await runDemoScenario({
@@ -248,16 +250,12 @@ async function capture() {
       amountUsd: 100,
     });
     const rows = [...approve.audit, ...deny.audit];
-    const frames = rows.map((row) => ({ caption: row.step }));
+    const frames = loadCapturedFrames(shotDir);
     reviewStitchPlan({
       gifMaxBytes: GIF_CAP_BYTES,
       frames,
       recordedSteps: rows.map((row) => row.step),
     });
-
-    const frameDir = join(dir, "frames");
-    mkdirSync(frameDir, { recursive: true });
-    renderFrames(rows, frameDir, fontFile());
 
     mkdirSync(assetDir, { recursive: true });
     const outputs = {
@@ -265,7 +263,7 @@ async function capture() {
       mp4: join(assetDir, "demo-local.mp4"),
       poster: join(assetDir, "demo-poster.png"),
     };
-    stitch(frameDir, outputs);
+    stitch(frames, dir, outputs);
     const bytes = statSync(outputs.gif).size;
     if (bytes > GIF_CAP_BYTES) {
       console.error(`GIF is ${bytes} bytes, over the ${GIF_CAP_BYTES} byte cap`);
