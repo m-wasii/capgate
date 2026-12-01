@@ -6,9 +6,9 @@ Agent spend + approval gate as an MCP server. Apache-2.0.
 
 Hosted control plane lives in the private sibling repo `capgate-cloud`.
 
-![Local dashboard: a refund stays pending, then approval charges the meter](docs/assets/demo-local.gif)
+![Slack: CapGate approved capgate_demo_refund](docs/assets/demo-local.gif)
 
-Local dashboard capture. A `capgate_demo_refund` is pending, a person approves it, and the next call completes and moves the meter. Deny is a clean outcome and does not charge. This is not a hosted Slack recording.
+Hosted Slack take. Approve on the CapGate message replaced the buttons with “Approved capgate_demo_refund”. The refund then completed and the meter moved to $0.05.
 
 ## Quickstart
 
