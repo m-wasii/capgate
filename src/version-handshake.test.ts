@@ -186,6 +186,39 @@ test("docs/api/openapi.yaml is OpenAPI 3.1 and covers the v1 contract", () => {
   }
 });
 
+/**
+ * CAP-81: the cloud control plane adds `plan`, `entitlements`, and `limits` to the
+ * status payload so a client can say "this is a paid feature" instead of a bare 403.
+ * They are optional on the wire — an older control plane omits them — so the spec
+ * documents them without requiring them.
+ */
+test("the Status schema documents the optional plan and entitlement fields", () => {
+  const specPath = join(root, "docs", "api", "openapi.yaml");
+  const doc = parse(readFileSync(specPath, "utf8")) as {
+    components?: {
+      schemas?: Record<
+        string,
+        { required?: string[]; properties?: Record<string, { enum?: string[]; type?: string }> }
+      >;
+    };
+  };
+  const status = doc.components?.schemas?.Status;
+  assert.ok(status, "Status schema must exist");
+  assert.deepEqual(
+    status.required,
+    ["policy", "meter"],
+    "plan and entitlements must stay optional so an older control plane still validates",
+  );
+  for (const field of ["plan", "entitlements", "limits"]) {
+    assert.ok(status.properties?.[field], `Status must document the optional \`${field}\` field`);
+  }
+  assert.deepEqual(
+    status.properties?.plan?.enum,
+    ["free", "team", "enterprise"],
+    "the plan enum is the closed set the entitlement model understands",
+  );
+});
+
 test("README and quickstart publish a client ↔ API compatibility table", () => {
   const readme = readFileSync(join(root, "README.md"), "utf8");
   const quickstart = readFileSync(join(root, "docs", "mvp-quickstart.md"), "utf8");

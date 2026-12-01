@@ -524,6 +524,26 @@ components:
               type: string
             spentUsd:
               type: number
+        plan:
+          type: string
+          enum: [free, team, enterprise]
+          description: >-
+            Billing plan for this org. Optional: a control plane older than the
+            entitlement model omits it, and a client must treat an absent plan as
+            unknown rather than as `free`.
+        entitlements:
+          type: object
+          additionalProperties: true
+          description: >-
+            Optional map of feature key to whether the plan unlocks it
+            (`slackApprovals`, `auditRetentionDays`, `maxKeys`, `maxSeats`, `sso`,
+            `twoPersonRule`, `webhooks`). Absent means the control plane predates it.
+        limits:
+          type: object
+          additionalProperties: true
+          description: >-
+            Optional effective limits for this org, so a client can explain a refusal
+            instead of surfacing a bare `plan_limit_reached`.
     ToolCall:
       type: object
       required: [toolName]
