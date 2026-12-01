@@ -16,7 +16,7 @@ const TOOL_NAME = "capgate_demo_refund";
 const ARGS_TOKEN = "ord_secret_91";
 const POLICY_TOKEN = "dailySpendCapUsd-secret";
 const PATH_TOKEN = "C:\\Users\\Murta\\Projects\\capgate\\secret-policy.yaml";
-const ENV_TOKEN = "sk_live_cap91_secret";
+const ENV_TOKEN = "cap91env";
 
 interface Hit {
   method: string;
