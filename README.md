@@ -6,6 +6,10 @@ Agent spend + approval gate as an MCP server. Apache-2.0.
 
 Hosted control plane lives in the private sibling repo `capgate-cloud`.
 
+![Local path only: refund pending, then approved and charged](docs/assets/demo-local.gif)
+
+Local path only. The frames are that scenario's own step log: a `capgate_demo_refund` stays `pending_approval`, then `CAPGATE_LOCAL_APPROVE` lets the next call complete and charge the meter. Deny is a clean outcome and does not charge. This is not a hosted Slack recording.
+
 ## Quickstart
 
 **[docs/mvp-quickstart.md](docs/mvp-quickstart.md)** — clone → Railway control plane (or local YAML) → Cursor MCP → first gated call.
