@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cloudStatus, isCapgateError } from "./client.js";
 import { loadMeter, loadPolicy } from "./local.js";
+import { reportTelemetry, telemetryBundle } from "./telemetry.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const MIN_NODE = 20;
@@ -146,7 +147,9 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
     const code = unreachable ? 3 : misconfigured ? 2 : 0;
     const verdict = code === 3 ? "unreachable" : code === 2 ? "misconfigured" : "healthy";
     const reportLines = [`verdict: ${verdict}`, `mode: ${mode}`, ...lines];
+    if (process.argv.includes("--report")) reportLines.push(JSON.stringify(telemetryBundle(undefined)));
     for (const line of reportLines) options.stdout?.(line);
+    if (process.argv.includes("--report")) await reportTelemetry(undefined);
     return { code, stdout: reportLines.join("\n") };
   } finally {
     restore();

@@ -1,0 +1,2 @@
+# Fingerprint of the telemetry fixture removed after 0e8b440. detect scans that commit forever.
+0e8b440d094bb17dfdc53deda82dfd713b31b548:src/telemetry.test.ts:generic-api-key:19
