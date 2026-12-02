@@ -188,8 +188,10 @@ export async function cloudDecide(
   return request<Decision & { approvalId?: string }>("decide", `${baseUrl}/api/v1/decide`, apiKey, {
     method: "POST",
     body: { toolName, args },
-    // Pure policy read: replaying it cannot spend money.
+    // Pure policy read: replaying it cannot spend money. One key per logical call;
+    // request() reuses these options, so a retry carries the same Idempotency-Key.
     retryable: true,
+    idempotencyKey: randomUUID(),
   });
 }
 
