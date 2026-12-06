@@ -116,17 +116,17 @@ test("`verify` is never skipped and fails when a leg fails", () => {
 
 test("package.json declares the Node floor and a `verify` script", () => {
   const pkg = JSON.parse(readText("package.json")) as PackageManifest;
-  assert.equal(pkg.engines?.node, ">=20", "engines.node must state the supported floor");
+  assert.equal(pkg.engines?.node, ">=22", "engines.node must state the supported floor");
   const verify = pkg.scripts?.verify;
   assert.ok(verify, "package.json must expose `npm run verify`; CI and CONTRIBUTING call it");
   assert.match(verify, /\bnpm\s+(?:run\s+)?test\b/, "`verify` must run the test suite");
   assert.match(verify, /self-check/, "`verify` must run the self-check");
-  assert.equal(readText(".nvmrc").trim(), "22", ".nvmrc must pin Node 22 for CI");
+  assert.equal(readText(".nvmrc").trim(), "26", ".nvmrc must pin the current LTS line for CI");
 });
 
 test("CONTRIBUTING.md matches the declared Node floor", () => {
   const contributing = readText("CONTRIBUTING.md");
-  assert.match(contributing, /Node 20 or newer/, "setup docs must not claim a floor above engines.node");
+  assert.match(contributing, /Node 22 or newer/, "setup docs must not claim a floor above engines.node");
   assert.match(contributing, /\.nvmrc/, "setup docs must say where CI pins Node from");
   assert.match(contributing, /npm run verify/, "the command table must document the CI entry point");
 });

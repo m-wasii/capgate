@@ -9,7 +9,7 @@ By participating you agree to the [Code of Conduct](CODE_OF_CONDUCT.md). For sec
 
 ## Setup
 
-Requires **Node 20 or newer** (CI pins 22 from `.nvmrc`) and npm.
+Requires **Node 22 or newer** (CI pins 26 from `.nvmrc`) and npm. Node 20 reached end of life on 2026-04-30, so it is no longer a supported floor.
 
 Local secret hook is opt-in per clone: `git config core.hooksPath .githooks`. CI is the real gate.
 
