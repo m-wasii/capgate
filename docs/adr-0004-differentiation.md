@@ -5,13 +5,13 @@
 Accepted 2026-11-27. Rejected options recorded below. This file is the repo copy of the decision;
 the original is the Linear document *ADR-0004: Differentiation* (same text, same date).
 
-**Related:** [CAP-55](https://linear.app/mforge/issue/CAP-55) (args-derived cost),
-[CAP-56](https://linear.app/mforge/issue/CAP-56) (client resilience),
-[CAP-57](https://linear.app/mforge/issue/CAP-57) (local meter),
-[CAP-101](https://linear.app/mforge/issue/CAP-101) (proxy mode),
-[CAP-106](https://linear.app/mforge/issue/CAP-106) (idempotent settle),
-[CAP-107](https://linear.app/mforge/issue/CAP-107) (`_meta.capgate.usage`),
-[CAP-80](https://linear.app/mforge/issue/CAP-80) (pricing).
+**Related:** `CAP-55` (args-derived cost),
+`CAP-56` (client resilience),
+`CAP-57` (local meter),
+`CAP-101` (proxy mode),
+`CAP-106` (idempotent settle),
+`CAP-107` (`_meta.capgate.usage`),
+`CAP-80` (pricing).
 
 ## Context
 
