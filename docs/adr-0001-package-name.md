@@ -6,9 +6,9 @@
 **name is not cleared**: no trademark search has been run (see [Trademark](#trademark-what-was-not-checked)).
 "Accepted" here means *defer publishing*, not *publish under this name*.
 
-- This issue: [CAP-51](https://linear.app/mforge/issue/CAP-51/oss-settle-the-npm-package-identity-after-the-name-conflict) (the decision).
-- Blocks: [CAP-52](https://linear.app/mforge/issue/CAP-52/oss-release-pipeline-npm-publish-ghcr-image-provenance) (release pipeline — `npm publish`, GHCR, provenance).
-- Reopens on: [CAP-100](https://linear.app/mforge/issue/CAP-100/validation-five-interviews-on-agent-spend-and-approval-pain) (design-partner interviews), [CAP-99](https://linear.app/mforge/issue/CAP-99) (first real design-partner deployment).
+- This issue: `CAP-51` (the decision).
+- Blocks: `CAP-52` (release pipeline — `npm publish`, GHCR, provenance).
+- Reopens on: `CAP-100` (design-partner interviews), `CAP-99` (first real design-partner deployment).
 
 Sibling-repo ADRs, for a reader following the numbering: the private `capgate-cloud` repo carries
 `docs/adr-0002-tenancy.md` (tenancy) and `docs/adr-0003-pricing.md` (pricing). That repo is **private**, so
@@ -76,7 +76,7 @@ true on the day CAP-52 publishes.
 ## Decision
 
 **1. Defer npm publishing. No rename now, no publish now.** The project stays internal / clone-and-build
-until [CAP-100](https://linear.app/mforge/issue/CAP-100) shows external demand that justifies the rename work.
+until `CAP-100` shows external demand that justifies the rename work.
 
 **2. Target name for a future publish: `capgate-mcp`.** It is available on npm at the time of writing
 (Evidence, `E2`), it matches the existing bin name, and it keeps the brand the repository already uses.
@@ -86,7 +86,7 @@ until [CAP-100](https://linear.app/mforge/issue/CAP-100) shows external demand t
 
 **4. `package.json` `"name"` stays `capgate` for now, and that is recorded as accepted, tracked debt.** It is a
 known false promise in an otherwise accurate README. It is cleared by
-[CAP-52](https://linear.app/mforge/issue/CAP-52) — the issue that performs the first `npm publish` and therefore
+`CAP-52` — the issue that performs the first `npm publish` and therefore
 cannot avoid the rename. It is not silently ignored; it is named here, with an owner.
 
 **5. Trademark is a gate on publishing, not a blocker on this ADR.** npm name availability is not trademark
@@ -117,7 +117,7 @@ pin**. Measured from `capgate-cloud` at `a0d4578` (2026-11-29):
 two places, and that `app/dashboard.tsx` was a stale third site, is itself out of date:
 
 - The two import sites are confirmed: `lib/store.ts:14` and `lib/types.ts:10`.
-- `app/dashboard.tsx` **no longer exists**. [CAP-65](https://linear.app/mforge/issue/CAP-65) split it into
+- `app/dashboard.tsx` **no longer exists**. `CAP-65` split it into
   `app/dashboard-view.tsx` and `app/components/dashboard-*.tsx`; a search for the string `capgate` in those
   files returns nothing. It is not a third import site, and there is no file at that path to fix.
 - The measured list is **ten name-coupled sites**, plus the generated `package-lock.json` and one cosmetic site —
@@ -150,7 +150,7 @@ name, and selling a product under it, are separate acts from registering the nam
 first is what the E404 above permits; the second is an unassessed risk.
 
 **Prerequisite, recorded on the release issue:** the trademark / DBA question must be settled **before the first
-`npm publish` in [CAP-52](https://linear.app/mforge/issue/CAP-52)**, not after. This ADR is not blocked on it,
+`npm publish` in `CAP-52`**, not after. This ADR is not blocked on it,
 because the ADR publishes nothing. CAP-52 is blocked on it, because CAP-52 does.
 
 ### Consequences of deferring
@@ -158,7 +158,7 @@ because the ADR publishes nothing. CAP-52 is blocked on it, because CAP-52 does.
 **Positive**
 
 - No rename churn across ten coupled sites in a second repository for a product with no external demand
-  proven yet. [CAP-100](https://linear.app/mforge/issue/CAP-100) is still in progress.
+  proven yet. `CAP-100` is still in progress.
 - No `npm publish` under an unverified name — the one irreversible act in this whole area is postponed.
 - The decision is written down, so the next agent or contributor does not re-litigate it or accidentally
   publish under `capgate`.
@@ -181,11 +181,11 @@ because the ADR publishes nothing. CAP-52 is blocked on it, because CAP-52 does.
 
 The deferral is not permanent. It reopens when **any** of these becomes true:
 
-1. [CAP-100](https://linear.app/mforge/issue/CAP-100) interviews show external demand for the gate beyond the
+1. `CAP-100` interviews show external demand for the gate beyond the
    current design-partner pipeline.
 2. A design partner asks to install it via npm — that is a concrete request the current distribution cannot
    satisfy.
-3. [CAP-52](https://linear.app/mforge/issue/CAP-52) release work starts. It cannot start without a name.
+3. `CAP-52` release work starts. It cannot start without a name.
 
 Item 3 is the hard trigger: CAP-52 is blocked by this issue, so the moment the release pipeline is scheduled,
 the rename and the trademark search are scheduled with it.
@@ -197,7 +197,7 @@ residual gap is one sentence in `README.md`'s `## Install` section saying that t
 npm and that `npm i capgate` resolves to an unrelated project. That is the whole fix: one sentence, no
 restructure.
 
-Owner: [CAP-51](https://linear.app/mforge/issue/CAP-51)'s remaining scope explicitly lists *"Every install
+Owner: `CAP-51`'s remaining scope explicitly lists *"Every install
 instruction: README.md, docs/mvp-quickstart.md, examples"*, so this is inside that issue rather than outside it.
 **If CAP-51 is closed on merge of this ADR without doing it, it needs an issue** — a search of the CAP team for
 `package.json` / `npm publish` / `package name` / `rename` returned no other issue, and CAP-52 is a
@@ -215,7 +215,7 @@ verified rather than assumed.
 
 **Immediate rename to a new name — rejected.** Renaming now pays the full ten-site blast radius and a second
 repository's lockstep bump for a product whose external demand is exactly the thing
-[CAP-100](https://linear.app/mforge/issue/CAP-100) is still measuring. It also picks a name before the trademark
+`CAP-100` is still measuring. It also picks a name before the trademark
 question is answerable. Churn with no demand proven.
 
 **Publish under `capgate` anyway — rejected as impossible.** The name is taken (Evidence `E1`). There is no

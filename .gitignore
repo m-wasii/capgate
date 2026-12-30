@@ -3,5 +3,6 @@ dist/
 .capgate/
 .worktrees/
 .env
+AGENTS.local.md
 *.log
 .DS_Store

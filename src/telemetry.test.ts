@@ -15,7 +15,7 @@ const pkgVersion = (JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
 const TOOL_NAME = "capgate_demo_refund";
 const ARGS_TOKEN = "ord_secret_91";
 const POLICY_TOKEN = "dailySpendCapUsd-secret";
-const PATH_TOKEN = "C:\\Users\\Murta\\Projects\\capgate\\secret-policy.yaml";
+const PATH_TOKEN = "C:\\Users\\example\\Projects\\capgate\\secret-policy.yaml";
 const ENV_TOKEN = "cap91env";
 
 interface Hit {
